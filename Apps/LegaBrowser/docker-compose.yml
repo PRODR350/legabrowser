@@ -2,7 +2,7 @@ name: legabrowser
 
 services:
   legabrowser:
-    image: ghcr.io/prodr350/legabrowser:0.5.0
+    image: ghcr.io/prodr350/legabrowser:0.6.0
     container_name: legabrowser
     restart: unless-stopped
     ports:
@@ -37,7 +37,7 @@ x-casaos:
   author: PRODR350
   developer: PRODR350
   category: Media
-  version: "0.5.0"
+  version: "0.6.0"
   icon: https://raw.githubusercontent.com/PRODR350/legabrowser/main/Apps/LegaBrowser/icon.png
   repo: https://github.com/PRODR350/legabrowser
   title:
