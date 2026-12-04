@@ -1,0 +1,378 @@
+//! Fenêtre Windows autour de l'interface web, avec glisser-déposer natif vers FL Studio.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod files;
+mod fl;
+mod sync;
+
+use files::{Config, RemoteFile};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Icon, ResizeDirection, Window, WindowBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder};
+
+#[derive(Deserialize)]
+struct Message {
+    cmd: String,
+    #[serde(default)]
+    files: Vec<RemoteFile>,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    token: String,
+}
+
+enum UserEvent {
+    Ipc(Message),
+    Drag(Vec<std::path::PathBuf>),
+    Toast(String),
+    Show,
+}
+
+/// Fond de l'interface (--bg), peint avant que la page soit là.
+const BACKGROUND: (u8, u8, u8, u8) = (10, 11, 15, 255);
+
+const SETUP: &str = r#"<!doctype html><meta charset="utf-8"><title>LegaBrowser</title>
+<body style="background:#0d0e12;color:#e8e9ee;font:15px Segoe UI,sans-serif;display:grid;place-items:center;height:90vh">
+<form style="display:flex;flex-direction:column;gap:12px;width:420px">
+<h2>Serveur LegaBrowser injoignable</h2>
+<p>Démarre le serveur (<code>docker compose up -d</code>) puis valide son adresse.</p>
+<input id="u" value="__URL__" style="padding:9px;font:inherit">
+<button style="padding:9px;font:inherit">Se connecter</button></form>
+<script>document.querySelector('form').onsubmit=e=>{e.preventDefault();
+window.ipc.postMessage(JSON.stringify({cmd:'set_server',url:document.getElementById('u').value}))}</script>"#;
+
+fn setup_page(url: &str) -> String {
+    let safe = url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    SETUP.replace("__URL__", &safe)
+}
+
+#[cfg(windows)]
+fn left_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY : lectures d'état sans pointeur.
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(i32::from(key)) < 0
+    }
+}
+#[cfg(not(windows))]
+fn left_button_down() -> bool {
+    true
+}
+
+/// Bord et coins de la fenêtre sans barre système (Windows 11 ; ignoré ailleurs).
+#[cfg(windows)]
+fn dark_frame(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    };
+    let hwnd = window.hwnd() as _;
+    // COLORREF : 0x00BBGGRR.
+    for (attr, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, 1u32), (DWMWA_BORDER_COLOR, 0x0035_272a), (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32)] {
+        // SAFETY : hwnd valide tant que la fenêtre vit ; pointeur vers un u32 local de 4 octets.
+        unsafe { DwmSetWindowAttribute(hwnd, attr as _, (&value as *const u32).cast(), 4) };
+    }
+}
+#[cfg(not(windows))]
+fn dark_frame(_: &Window) {}
+
+/// Boutons et bords de la barre de titre dessinée dans la page. Rend `true` quand il faut quitter.
+fn window_command(window: &Window, command: &str) -> bool {
+    match command {
+        "min" => window.set_minimized(true),
+        "max" => window.set_maximized(!window.is_maximized()),
+        "close" => return true,
+        "drag" => drop(window.drag_window()),
+        "n" => drop(window.drag_resize_window(ResizeDirection::North)),
+        "nw" => drop(window.drag_resize_window(ResizeDirection::NorthWest)),
+        "ne" => drop(window.drag_resize_window(ResizeDirection::NorthEast)),
+        _ => {}
+    }
+    false
+}
+
+fn in_background(
+    proxy: &EventLoopProxy<UserEvent>,
+    job: impl FnOnce() -> anyhow::Result<Option<UserEvent>> + Send + 'static,
+) {
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        let event = job().unwrap_or_else(|e| Some(UserEvent::Toast(format!("Erreur : {e}"))));
+        if let Some(event) = event {
+            let _ = proxy.send_event(event);
+        }
+    });
+}
+
+fn config_message(config: &Config) -> serde_json::Value {
+    let mut message = config.describe();
+    message["fl_installed"] = fl::installed().into();
+    message["fl_folder"] = serde_json::json!(fl::mirror_dir(config));
+    message["fl_status"] = sync::last_status().into();
+    message
+}
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let mut config = Config::load();
+    if flag("--install-fl") {
+        config.store()?;
+        return fl::install(&config);
+    }
+    if flag("--uninstall-fl") {
+        return fl::uninstall();
+    }
+    if flag("--sync") {
+        sync::run();
+    }
+    // Lancé depuis le menu Tools de FL, qui ne passe pas d'argument : le nom de l'exécutable décide.
+    let upload = flag("--upload")
+        || std::env::current_exe().ok().is_some_and(|p| p.file_stem().is_some_and(|n| n.to_string_lossy().ends_with("Upload")));
+    if let Some(url) = args.iter().find_map(|u| files::origin(u)) {
+        config.server_url = url;
+    }
+    let start_url = move |url: &str| if upload { format!("{url}/?upload") } else { url.to_string() };
+    if !upload {
+        std::thread::spawn(|| sync::run());
+    }
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let (title, size) = if upload {
+        ("LegaBrowser – Envoyer", LogicalSize::new(760.0, 820.0))
+    } else {
+        ("LegaBrowser", LogicalSize::new(1400.0, 880.0))
+    };
+    let builder = WindowBuilder::new()
+        .with_title(title)
+        .with_decorations(false)
+        .with_window_icon(Icon::from_rgba(include_bytes!("../assets/lega64.rgba").to_vec(), 64, 64).ok())
+        .with_inner_size(size)
+        .with_min_inner_size(LogicalSize::new(760.0, 560.0))
+        .with_background_color(BACKGROUND)
+        // Montrée une fois la page chargée : la webview est blanche tant qu'elle démarre.
+        .with_visible(false);
+    // Ombre et bords redimensionnables natifs malgré l'absence de barre système.
+    #[cfg(windows)]
+    let builder = tao::platform::windows::WindowBuilderExtWindows::with_undecorated_shadow(builder, true);
+    let window = builder.build(&event_loop)?;
+    dark_frame(&window);
+
+    // Partagés avec les gestionnaires de la webview : origine autorisée et page d'attente affichée.
+    let allowed = Arc::new(std::sync::Mutex::new(config.server_url.clone()));
+    let in_setup = Arc::new(AtomicBool::new(!files::reachable(&config.server_url)));
+
+    let mut context = WebContext::new(Some(files::app_cache().join("webview")));
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_initialization_script("window.LS_DESKTOP = true;")
+        .with_initialization_script(include_str!("titlebar.js"))
+        .with_ipc_handler({
+            let (allowed, in_setup, proxy) = (allowed.clone(), in_setup.clone(), proxy.clone());
+            move |req: wry::http::Request<String>| {
+                let Ok(msg) = serde_json::from_str::<Message>(req.body()) else { return };
+                let from_server =
+                    files::origin(&req.uri().to_string()).as_ref() == Some(&*allowed.lock().unwrap());
+                let from_setup = in_setup.load(SeqCst) && (msg.cmd == "set_server" || msg.cmd.starts_with("win:"));
+                if from_server || from_setup {
+                    let _ = proxy.send_event(UserEvent::Ipc(msg));
+                }
+            }
+        })
+        .with_navigation_handler({
+            let (allowed, in_setup) = (allowed.clone(), in_setup.clone());
+            move |url: String| {
+                files::origin(&url).as_ref() == Some(&*allowed.lock().unwrap())
+                    || in_setup.load(SeqCst) && (url.starts_with("data:") || url.starts_with("about:"))
+            }
+        })
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_background_color(BACKGROUND)
+        .with_on_page_load_handler({
+            let proxy = proxy.clone();
+            move |event, _| {
+                if matches!(event, PageLoadEvent::Finished) {
+                    let _ = proxy.send_event(UserEvent::Show);
+                }
+            }
+        });
+    let builder = if in_setup.load(SeqCst) {
+        builder.with_html(setup_page(&config.server_url))
+    } else {
+        builder.with_url(start_url(&config.server_url))
+    };
+    let webview = builder.build(&window)?;
+    // Filet de sécurité : la fenêtre apparaît même si la page ne finit jamais de charger.
+    in_background(&proxy, || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        Ok(Some(UserEvent::Show))
+    });
+
+    let notify = move |webview: &wry::WebView, value: serde_json::Value| {
+        let _ = webview.evaluate_script(&format!("window.LS_native && window.LS_native({value})"));
+    };
+
+    let frame = |webview: &wry::WebView, maximized: bool| {
+        let _ = webview.evaluate_script(&format!("window.LS_frame && window.LS_frame({maximized})"));
+    };
+    let mut maximized = false;
+
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } if window.is_maximized() != maximized => {
+                maximized = !maximized;
+                frame(&webview, maximized);
+            }
+            // Envoyé à chaque page chargée : la nouvelle page ne connaît pas encore l'état de la fenêtre.
+            Event::UserEvent(UserEvent::Show) => {
+                if !window.is_visible() {
+                    window.set_visible(true);
+                    window.set_focus();
+                }
+                frame(&webview, maximized);
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd.starts_with("win:") => {
+                if window_command(&window, &msg.cmd["win:".len()..]) {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(UserEvent::Toast(message)) => {
+                notify(&webview, serde_json::json!({ "type": "toast", "message": message }));
+            }
+            Event::UserEvent(UserEvent::Drag(paths)) => {
+                // Lancer un glisser bouton relâché déposerait le fichier sous le curseur.
+                if !left_button_down() {
+                    notify(&webview, serde_json::json!({ "type": "toast", "message": "Fichier prêt : glisse-le de nouveau" }));
+                } else if let Err(e) = drag::start_drag(
+                    &window,
+                    drag::DragItem::Files(paths),
+                    drag::Image::Raw(include_bytes!("../assets/drag.png").to_vec()),
+                    |_, _| {},
+                    Default::default(),
+                ) {
+                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Glisser impossible : {e}") }));
+                }
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) => match msg.cmd.as_str() {
+                "prepare" => {
+                    let config = config.clone();
+                    in_background(&proxy, move || {
+                        for f in &msg.files {
+                            config.prefetch(f)?;
+                        }
+                        Ok(None)
+                    });
+                }
+                "drag" if !msg.files.is_empty() => {
+                    match msg.files.iter().map(|f| config.ready(f)).collect::<Option<Vec<_>>>() {
+                        Some(paths) => {
+                            let _ = proxy.send_event(UserEvent::Drag(paths));
+                        }
+                        None => {
+                            let config = config.clone();
+                            in_background(&proxy, move || {
+                                let paths = msg.files.iter().map(|f| config.fetch(f)).collect::<anyhow::Result<_>>()?;
+                                Ok(Some(UserEvent::Drag(paths)))
+                            });
+                        }
+                    }
+                }
+                "save" => {
+                    let config = config.clone();
+                    in_background(&proxy, move || {
+                        for f in &msg.files {
+                            config.save(f)?;
+                        }
+                        Ok(Some(UserEvent::Toast(format!(
+                            "{} fichier(s) dans {}",
+                            msg.files.len(),
+                            config.save_dir.display()
+                        ))))
+                    });
+                }
+                "link_library" | "choose_save" => {
+                    if let Some(dir) = rfd::FileDialog::new().set_parent(&window).pick_folder() {
+                        if msg.cmd == "link_library" {
+                            config.library_dir = Some(dir);
+                        } else {
+                            config.save_dir = dir;
+                        }
+                        if let Err(e) = config.store().and_then(|()| fl::refresh(&config)) {
+                            let _ = proxy.send_event(UserEvent::Toast(format!("Réglage non enregistré : {e}")));
+                        }
+                    }
+                    notify(&webview, config_message(&config));
+                }
+                "pick_library" => {
+                    if let Some(dir) = rfd::FileDialog::new().set_parent(&window).pick_folder() {
+                        notify(&webview, serde_json::json!({ "type": "library_picked", "path": dir }));
+                    }
+                }
+                // Le serveur vient d'adopter ce dossier : s'il tourne sur ce PC, c'est aussi le dossier local.
+                "library_changed" if files::is_local(&config.server_url) && std::path::Path::new(&msg.path).is_dir() => {
+                    config.library_dir = Some(std::path::PathBuf::from(&msg.path));
+                    if let Err(e) = config.store().and_then(|()| fl::refresh(&config)) {
+                        let _ = proxy.send_event(UserEvent::Toast(format!("Réglage non enregistré : {e}")));
+                    }
+                    notify(&webview, config_message(&config));
+                }
+                "config" => notify(&webview, config_message(&config)),
+                "device" => {
+                    let server = config.server_url.clone();
+                    in_background(&proxy, move || {
+                        sync::set_token(&server, &msg.token)?;
+                        Ok(None)
+                    });
+                }
+                "install_fl" | "remove_fl" => {
+                    let (result, done) = if msg.cmd == "install_fl" {
+                        (config.store().and_then(|()| fl::install(&config)), "Onglet LegaBrowser installé : redémarre FL Studio")
+                    } else {
+                        (fl::uninstall(), "Onglet retiré, les fichiers synchronisés sont conservés")
+                    };
+                    let message = result.map_or_else(|e| format!("Erreur : {e:#}"), |()| done.to_string());
+                    let _ = proxy.send_event(UserEvent::Toast(message));
+                    notify(&webview, config_message(&config));
+                }
+                "open_outbox" => {
+                    let outbox = fl::mirror_dir(&config).join(fl::OUTBOX);
+                    let _ = std::fs::create_dir_all(&outbox);
+                    let _ = std::process::Command::new("explorer").arg(outbox).spawn();
+                }
+                "open_save" => {
+                    let _ = std::fs::create_dir_all(&config.save_dir);
+                    let _ = std::process::Command::new("explorer").arg(&config.save_dir).spawn();
+                }
+                "change_server" => {
+                    in_setup.store(true, SeqCst);
+                    let _ = webview.load_html(&setup_page(&config.server_url));
+                }
+                "set_server" => {
+                    let Some(url) = files::origin(&msg.url).filter(|u| files::reachable(u)) else {
+                        let _ = webview.evaluate_script("alert('Aucun serveur LegaBrowser à cette adresse')");
+                        return;
+                    };
+                    config.server_url = url.clone();
+                    let _ = config.store();
+                    *allowed.lock().unwrap() = url.clone();
+                    in_setup.store(false, SeqCst);
+                    let _ = webview.load_url(&start_url(&url));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    })
+}

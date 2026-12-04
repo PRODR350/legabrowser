@@ -1,0 +1,55 @@
+name: legabrowser
+
+services:
+  legabrowser:
+    image: ghcr.io/prodr350/legabrowser:0.3.0
+    container_name: legabrowser
+    restart: unless-stopped
+    ports:
+      - target: 8787
+        published: "8787"
+        protocol: tcp
+    environment:
+      - LS_ALLOW_REGISTRATION=true
+      - LS_MAX_UPLOAD_MB=2048
+      - LS_SECURE_COOKIE=false
+    volumes:
+      - type: bind
+        source: /DATA/Media/Samples
+        target: /library
+        read_only: true
+      - type: volume
+        source: data
+        target: /data
+
+volumes:
+  data:
+    name: legabrowser-data
+
+x-casaos:
+  id: io.github.prodr350.legabrowser
+  architectures:
+    - amd64
+  main: legabrowser
+  index: /
+  port_map: "8787"
+  scheme: http
+  author: PRODR350
+  developer: PRODR350
+  category: Media
+  version: "0.3.0"
+  icon: https://raw.githubusercontent.com/PRODR350/legabrowser/main/Apps/LegaBrowser/icon.png
+  repo: https://github.com/PRODR350/legabrowser
+  title:
+    en_US: LegaBrowser
+    fr_FR: LegaBrowser
+  tagline:
+    en_US: Shared, self-hosted sample, preset and MIDI library
+    fr_FR: Bibliothèque partagée de samples, presets et MIDI, auto-hébergée
+  description:
+    en_US: Self-hosted library for samples, presets, MIDI and projects, with a Windows app for drag and drop into FL Studio. The first account created is the administrator, so create it right after installing. Set the /library folder to your samples folder.
+    fr_FR: Bibliothèque auto-hébergée de samples, presets, MIDI et projets, avec une application Windows pour glisser les fichiers dans FL Studio. Le premier compte créé est administrateur, à créer dès l'installation. Associer le dossier /library à ton dossier de samples.
+  tips:
+    before_install:
+      en_US: Set the /library folder to your samples folder, then create the first (administrator) account right after installing.
+      fr_FR: Associe le dossier /library à ton dossier de samples, puis crée le premier compte (administrateur) dès l'installation.

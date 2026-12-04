@@ -1,0 +1,7 @@
+/target
+/data
+/library
+.env
+.claude/
+*.zip
+/dist

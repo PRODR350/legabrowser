@@ -1,0 +1,1069 @@
+'use strict';
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const NOTES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const PAGE = 100;
+const native = Boolean(window.LS_DESKTOP && window.ipc);
+
+let me = null;
+let view = 'explore';
+let scope = {};            // folder / collection / favorite / owner : contexte choisi dans la barre latérale
+let items = [], total = 0;
+let selected = new Set(), cursor = -1, current = null;
+let seed = 1, requestNo = 0, picked = [];
+const tickets = new Map();
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) {
+    if (r.status === 401 && me) showAuth();
+    throw new Error((data && data.error) || `Erreur ${r.status}`);
+  }
+  return data;
+}
+
+function toast(message) {
+  const t = $('#toast');
+  t.textContent = message;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 3500);
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+
+/* ---------- comptes ---------- */
+async function showAuth() {
+  me = null;
+  const info = await api('/api/auth/me');
+  $('#app').hidden = true;
+  $('#auth').hidden = false;
+  $('#register-btn').hidden = !info.registration_open;
+  $('#auth-hint').textContent = info.first_user
+    ? 'Premier lancement : le compte créé sera administrateur.' : '';
+}
+
+$('#auth-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const mode = (e.submitter && e.submitter.dataset.mode) || 'login';
+  try {
+    await api(`/api/auth/${mode}`, 'POST', { username: f.username.value, password: f.password.value });
+    f.reset();
+    $('#auth-error').textContent = '';
+    await start();
+  } catch (err) { $('#auth-error').textContent = err.message; }
+});
+
+$('#logout').onclick = guard(async () => {
+  await api('/api/auth/logout', 'POST');
+  if (native) window.ipc.postMessage(JSON.stringify({ cmd: 'device', token: '' }));
+  audio.pause();
+  scoreDeck.pause();
+  await showAuth();
+});
+
+/* ---------- filtres et URL ---------- */
+const controls = $$('[data-f]');
+function filters() {
+  const out = {};
+  const q = $('#q').value.trim();
+  if (q) out.q = q;
+  for (const c of controls) {
+    const v = c.type === 'checkbox' ? (c.checked ? '1' : '') : c.value;
+    if (v) out[c.dataset.f] = v;
+  }
+  return { ...out, ...scope };
+}
+function applyFilters(params) {
+  $('#q').value = params.q || '';
+  for (const c of controls) {
+    const v = params[c.dataset.f] || '';
+    if (c.type === 'checkbox') c.checked = v === '1';
+    else {
+      if (v && c.tagName === 'SELECT' && ![...c.options].some((o) => o.value === v)) c.add(new Option(v, v));
+      c.value = v;
+    }
+  }
+  scope = {};
+  for (const k of ['folder', 'collection', 'favorite', 'owner']) if (params[k]) scope[k] = params[k];
+}
+const queryString = () => new URLSearchParams(filters()).toString();
+
+let debounce;
+function changed(delay = 200) {
+  clearTimeout(debounce);
+  debounce = setTimeout(guard(() => search()), delay);
+}
+$('#q').addEventListener('input', () => changed(300));
+for (const c of controls) c.addEventListener('input', () => {
+  if (c.dataset.f === 'sort' && c.value === 'random') seed = 1 + Math.floor(Math.random() * 99999);
+  changed(c.type === 'number' ? 400 : 0);
+});
+$('#reset').onclick = () => { applyFilters({}); showView('explore'); };
+
+const filtersBox = $('.filters');
+const filterLabel = (c) => c.tagName === 'SELECT' ? c.selectedOptions[0].text
+  : c.type === 'checkbox' ? c.parentElement.textContent.trim() : `${c.placeholder} : ${c.value}`;
+const sortSelect = $('select[data-f=sort]'), dirSelect = $('select[data-f=dir]'), familyInput = $('input[data-f=family]');
+// En-têtes de colonnes et onglets de type reflètent les mêmes champs que le panneau de filtres.
+function syncColumns() {
+  $$('[data-sort]').forEach((b) => {
+    const on = b.dataset.sort === sortSelect.value;
+    b.classList.toggle('asc', on && !dirSelect.value);
+    b.classList.toggle('desc', on && Boolean(dirSelect.value));
+  });
+  $$('[data-family]').forEach((b) => b.classList.toggle('active', b.dataset.family === familyInput.value));
+}
+$$('[data-sort]').forEach((b) => (b.onclick = () => {
+  dirSelect.value = sortSelect.value === b.dataset.sort && !dirSelect.value ? 'desc' : '';
+  sortSelect.value = b.dataset.sort;
+  syncColumns();
+  sortSelect.dispatchEvent(new Event('input'));
+}));
+$$('[data-family]').forEach((b) => (b.onclick = () => {
+  familyInput.value = b.dataset.family;
+  syncColumns();
+  familyInput.dispatchEvent(new Event('input'));
+}));
+function filterBy(name, value) {
+  const c = $(`[data-f=${name}]`);
+  if (![...c.options].some((o) => o.value === value)) c.add(new Option(value, value));
+  c.value = value;
+  c.dispatchEvent(new Event('input'));
+}
+// Filtres actifs : compteur sur le bouton, et pastilles retirables quand le panneau est replié.
+function syncFilterUi() {
+  syncColumns();
+  const active = controls.filter((c) => !['sort', 'dir', 'family'].includes(c.dataset.f) && (c.type === 'checkbox' ? c.checked : c.value));
+  $('#filter-count').textContent = active.length || '';
+  $('#active-filters').replaceChildren(...(filtersBox.hidden ? active.map((c) => h('button', {
+    className: 'pill', title: 'Retirer ce filtre',
+    onclick: () => { if (c.type === 'checkbox') c.checked = false; else c.value = ''; c.dispatchEvent(new Event('input')); },
+  }, filterLabel(c), h('span', {}, '×'))) : []));
+}
+function showFilters(open) {
+  filtersBox.hidden = !open;
+  $('#toggle-filters').classList.toggle('on', open);
+  localStorage.setItem('ls-filters', open ? '1' : '0');
+  syncFilterUi();
+}
+$('#toggle-filters').onclick = () => showFilters(filtersBox.hidden);
+showFilters(localStorage.getItem('ls-filters') === '1');
+document.addEventListener('keydown', (e) => {
+  if (!me || $('#dialog').open) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if ($('#palette').hidden) openPalette(); else closePalette();
+    return;
+  }
+  if (e.key !== '/' || e.target.closest('input,textarea,select')) return;
+  e.preventDefault();
+  if (!['explore', 'favorites', 'mine'].includes(view)) showView('explore');
+  $('#q').focus();
+  $('#q').select();
+});
+
+/* ---------- palette de commandes ---------- */
+let packList = [];
+const palette = { items: [], index: 0, no: 0, timer: 0 };
+function openPalette() {
+  $('#palette').hidden = false;
+  $('#pal-q').value = '';
+  renderPalette();
+  $('#pal-q').focus();
+}
+function closePalette() { $('#palette').hidden = true; }
+async function paletteResults(q) {
+  const ql = q.trim().toLowerCase();
+  const pages = [['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['import', 'Importer'], ['settings', 'Réglages']]
+    .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
+  const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
+    run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
+  const cols = [...collectionNames].map(([id, name]) => ({ group: 'Collections', label: name, text: '★', run: () => openScope({ collection: id }) }));
+  let out = [...pages, ...packs, ...cols].filter((x) => !ql || x.label.toLowerCase().includes(ql));
+  if (ql) {
+    const data = await api(`/api/samples?${new URLSearchParams({ q, limit: 6 })}`);
+    const samples = data.items.map((s) => ({ group: 'Fichiers', label: s.name, hue: artHue(s),
+      hint: [s.family !== 'audio' && s.ext.toUpperCase(), s.plugins[0], s.key, s.bpm && `${fmtBpm(s.bpm)} BPM`, s.pack].filter(Boolean).join(' · '),
+      run: async () => {
+        applyFilters({ q: `"${s.name}"` });
+        showView('explore', true);
+        await search();
+        const i = items.findIndex((x) => x.id === s.id);
+        if (i >= 0) activate(i);
+      } }));
+    out = [{ group: 'Recherche', label: `Chercher « ${q.trim()} »`, hint: `${data.total} fichiers`, svg: $('.search svg').outerHTML,
+      run: () => { applyFilters({ q: q.trim() }); showView('explore', true); } }, ...samples, ...out];
+  }
+  return out.slice(0, 40);
+}
+async function renderPalette() {
+  const no = ++palette.no;
+  const list = await paletteResults($('#pal-q').value).catch(() => []);
+  if (no !== palette.no) return;
+  palette.items = list;
+  let group = '';
+  $('#pal-list').replaceChildren(...list.flatMap((it, i) => {
+    const icon = h('span', { className: it.hue != null ? 'pal-ico art-ico' : 'pal-ico', style: it.hue != null ? `--hue:${it.hue}` : '' }, it.text || '');
+    if (it.svg) icon.innerHTML = it.svg;
+    const head = it.group !== group ? h('div', { className: 'pal-group' }, (group = it.group)) : null;
+    return [head, h('button', { className: 'pal-item', 'data-i': i, onclick: () => runPalette(i), onmousemove: () => markPalette(i) },
+      icon, h('span', { className: 'pal-label' }, it.label), it.hint && h('small', {}, it.hint), h('kbd', {}, '↵'))].filter(Boolean);
+  }));
+  if (!list.length) $('#pal-list').append(h('div', { className: 'pal-empty' }, 'Aucun résultat'));
+  markPalette(0);
+}
+function markPalette(i) {
+  palette.index = i;
+  $$('.pal-item').forEach((b) => b.classList.toggle('active', Number(b.dataset.i) === i));
+}
+function runPalette(i) {
+  const it = palette.items[i];
+  if (!it) return;
+  closePalette();
+  guard(it.run)();
+}
+$('#pal-q').addEventListener('input', () => { clearTimeout(palette.timer); palette.timer = setTimeout(renderPalette, 120); });
+$('#pal-q').addEventListener('keydown', (e) => {
+  const n = palette.items.length;
+  if (e.key === 'Escape') closePalette();
+  else if (e.key === 'Enter') runPalette(palette.index);
+  else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
+    markPalette((palette.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+    $('.pal-item.active').scrollIntoView({ block: 'nearest' });
+  } else return;
+  e.preventDefault();
+});
+$('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
+
+async function search(append = false) {
+  const no = ++requestNo;
+  const params = new URLSearchParams(filters());
+  history.replaceState(null, '', params.toString() ? `#${params}` : location.pathname);
+  params.set('limit', PAGE);
+  params.set('offset', append ? items.length : 0);
+  params.set('seed', seed);
+  $('#results').classList.add('loading');
+  let data;
+  try { data = await api(`/api/samples?${params}`); } finally { if (no === requestNo) $('#results').classList.remove('loading'); }
+  if (no !== requestNo) return;
+  total = data.total;
+  if (!append) { items = []; selected.clear(); cursor = -1; $('#results').replaceChildren(); }
+  const start = items.length;
+  items.push(...data.items);
+  data.items.forEach((s, i) => $('#results').append(row(s, start + i)));
+  if (!items.length) $('#results').append(h('div', { className: 'empty' }, 'Aucun fichier ne correspond.'));
+  $('#count').textContent = `${total} fichier${total > 1 ? 's' : ''}`;
+  $('#more').hidden = items.length >= total;
+  crumbs();
+  markScope();
+  syncFilterUi();
+  $('#view-title').textContent = scope.collection ? collectionNames.get(scope.collection) || 'Collection'
+    : scope.folder ? scope.folder.split('/').pop()
+    : { favorites: 'Favoris', mine: 'Mes imports' }[view] || 'Explorer';
+}
+$('#more').onclick = guard(() => search(true));
+
+function crumbs() {
+  const el = $('#crumbs');
+  el.replaceChildren();
+  if (!scope.folder) return;
+  const parts = scope.folder.split('/');
+  el.append(h('button', { className: 'crumb', onclick: () => openScope({}) }, 'Tout'));
+  parts.forEach((p, i) => el.append(h('span', { className: 'sep' }, '›'),
+    h('button', { className: 'crumb', onclick: () => openScope({ folder: parts.slice(0, i + 1).join('/') }) }, p)));
+}
+
+function openScope(next) {
+  // Le pack vit dans les filtres et non dans la portée : le choix précédent ne doit pas rester.
+  const { pack, ...rest } = next;
+  const packSelect = $('[data-f=pack]');
+  if (pack && ![...packSelect.options].some((o) => o.value === pack)) packSelect.add(new Option(pack, pack));
+  packSelect.value = pack || '';
+  scope = rest;
+  showView(next.favorite ? 'favorites' : next.owner ? 'mine' : 'explore', true);
+}
+
+function showView(name, keepScope) {
+  view = name;
+  if (name === 'favorites' && !keepScope) scope = { favorite: '1' };
+  if (name === 'mine' && !keepScope) scope = { owner: 'me' };
+  if (name === 'explore' && !keepScope) scope = {};
+  const searching = ['explore', 'favorites', 'mine'].includes(name);
+  $('#view-search').hidden = !searching;
+  for (const v of ['packs', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
+  $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  markScope();
+  if (searching) guard(() => search())();
+  if (name === 'packs') guard(loadPacks)();
+  if (name === 'settings') guard(loadSettings)();
+}
+$$('#nav button').forEach((b) => (b.onclick = () => showView(b.dataset.view)));
+
+/* ---------- liste ---------- */
+const rootCss = getComputedStyle(document.documentElement);
+const waveColors = ['--wave', '--wave-on', '--accent'].map((v) => rootCss.getPropertyValue(v).trim());
+const dpr = () => window.devicePixelRatio || 1;
+// Ajuste la définition du canevas à sa taille affichée (écrans haute densité).
+function fitCanvas(canvas) {
+  const w = Math.round(canvas.clientWidth * dpr()), hgt = Math.round(canvas.clientHeight * dpr());
+  if (w && hgt && (canvas.width !== w || canvas.height !== hgt)) { canvas.width = w; canvas.height = hgt; }
+}
+function drawWave(canvas, peaks, progress = 0) {
+  fitCanvas(canvas);
+  const g = canvas.getContext('2d');
+  const { width: w, height: hgt } = canvas;
+  g.clearRect(0, 0, w, hgt);
+  if (!peaks.length) return;
+  const unit = 3 * dpr();
+  const bars = Math.max(1, Math.min(peaks.length, Math.floor(w / unit)));
+  const step = w / bars, bw = Math.max(1, step * 0.62);
+  const played = g.createLinearGradient(0, 0, w, 0);
+  played.addColorStop(0, waveColors[2]);
+  played.addColorStop(1, waveColors[1]);
+  for (let i = 0; i < bars; i++) {
+    // Pic le plus fort de la tranche de la forme d'onde couverte par cette barre.
+    const a = Math.floor((i * peaks.length) / bars), b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / bars));
+    let p = 0;
+    for (let j = a; j < b; j++) p = Math.max(p, peaks[j]);
+    const v = Math.max(bw, (p / 255) * hgt * 0.94);
+    g.fillStyle = (i + 0.5) / bars < progress ? played : waveColors[0];
+    g.beginPath();
+    if (canvas.id) {
+      // Lecteur : barres posées sur une ligne, avec leur reflet estompé dessous.
+      const base = hgt * 0.68, up = Math.max(bw, (p / 255) * base * 0.96);
+      g.roundRect(i * step, base - up, bw, up, bw / 2);
+      g.fill();
+      g.globalAlpha = 0.28;
+      g.beginPath();
+      g.roundRect(i * step, base + dpr(), bw, Math.max(bw, up * 0.42), bw / 2);
+      g.fill();
+      g.globalAlpha = 1;
+    } else {
+      g.roundRect(i * step, (hgt - v) / 2, bw, v, bw / 2);
+      g.fill();
+    }
+  }
+  if (progress > 0 && progress < 1 && canvas.id) {
+    g.fillStyle = '#fff';
+    g.fillRect(Math.round(progress * w) - dpr(), 0, 2 * dpr(), hgt);
+  }
+}
+window.addEventListener('resize', () => drawPlayer());
+
+const fmtDur = (d) => (d == null ? '…' : d < 60 ? `${d.toFixed(1)} s` : `${Math.floor(d / 60)}:${String(Math.floor(d % 60)).padStart(2, '0')}`);
+// Teinte d'une tonalité : position sur la roue Camelot (1A..12B).
+const hueOf = (c) => ((parseInt(c, 10) || 0) * 30 + 250) % 360;
+const hash = (t) => [...t].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+// Teinte du dossier, légèrement décalée par sample pour garder une famille de couleurs sans uniformité.
+const artHue = (s) => (hash(s.rel_path.split('/').slice(0, -1).join('/') || s.pack || '') + (hash(s.name) % 56)) % 360;
+const fmtTime = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const ICONS = {
+  play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  save: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-3-3 3 3 3-3"/>',
+  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  preset: '<path d="M6 4v16M12 4v16M18 4v16M3.5 15h5M9.5 8h5M15.5 13h5"/>',
+  midi: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  project: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h6M10 13h7M7 17h5"/>',
+  archive: '<path d="M3 4h18v4H3z"/><path d="M5 8v12h14V8M10 12h4"/>',
+};
+const FAMILIES = { audio: 'Sample', preset: 'Preset', midi: 'MIDI / partition', project: 'Projet', archive: 'Archive' };
+function ic(name) {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+  return t.content.firstChild;
+}
+const fmtBpm = (b) => (b == null ? '—' : String(Math.round(b * 10) / 10));
+
+const coverImage = (pack, className) => h('img', { className, src: `/api/packs/${pack}/cover`, alt: '', loading: 'lazy', draggable: false, onerror: (e) => e.target.remove() });
+
+function row(s, index) {
+  const sound = s.family === 'audio', playable = sound || isScore(s);
+  const wave = sound ? h('canvas', { width: 260, height: 60 })
+    : h('div', { className: 'file', title: s.info },
+      h('b', {}, `.${s.ext}`), h('span', {}, s.info || (s.status === 2 ? 'illisible' : FAMILIES[s.family])));
+  if (sound) requestAnimationFrame(() => drawWave(wave, s.peaks));
+  const star = h('button', { title: 'Favori (F)', className: s.favorite ? 'on' : '', onclick: guard(() => toggleFavorite(s)) }, ic('star'));
+  const el = h('div', { className: 'sample', draggable: true, title: s.rel_path, style: `--i:${Math.min(index % PAGE, 24)}` },
+    h('button', { className: `mini art${playable ? '' : ' doc'}${s.cover ? ' pic' : ''}`, style: `--hue:${artHue(s)}`, title: playable ? 'Écouter' : 'Détails', onclick: () => activate(index) },
+      s.cover && coverImage(s.pack_id), ic(playable ? 'play' : s.family)),
+    wave,
+    h('div', { style: 'min-width:0' },
+      h('div', { className: 'title' }, s.name),
+      h('div', { className: 'sub' }, [s.pack, s.owner && `par ${s.owner}`, s.ext.toUpperCase(), s.status === 2 && 'illisible'].filter(Boolean).join(' · '))),
+    h('div', { className: 'vst' }, s.plugins.length
+      ? [h('button', { className: 'tag', title: s.plugins.join('\n'), onclick: () => filterBy('plugin', s.plugins[0]) }, s.plugins[0]),
+        s.plugins.length > 1 && h('small', { title: s.plugins.join('\n') }, `+${s.plugins.length - 1}`)]
+      : h('span', { className: 'none' }, '—')),
+    h('div', { className: 'cat' }, s.category && s.category !== 'autre'
+      ? h('button', { className: 'tag', onclick: () => filterBy('category', s.category) }, s.category)
+      : h('span', { className: 'none' }, '—')),
+    h('div', { className: 'key' }, s.key
+      ? h('span', { className: 'badge', style: `--hue:${hueOf(s.camelot)}` }, s.key, s.camelot && h('small', {}, s.camelot))
+      : h('span', { className: 'none' }, '—')),
+    h('div', { className: 'bpm' }, s.bpm ? fmtBpm(s.bpm) : h('span', { className: 'none' }, '—')),
+    h('div', { className: 'dur dim' }, sound || s.duration != null ? fmtDur(s.duration) : h('span', { className: 'none' }, '—')),
+    h('div', { className: 'chips' }, [s.kind, ...s.tags].filter(Boolean).slice(0, 2).map((t) => h('span', { className: 'chip' }, t))),
+    h('div', { className: 'actions' },
+      star,
+      h('button', { title: 'Ajouter à une collection', onclick: guard(() => collectDialog(s)) }, ic('plus')),
+      scope.collection && h('button', { title: 'Retirer de la collection', onclick: guard(async () => {
+        await api(`/api/collections/${scope.collection}/samples/${s.id}`, 'DELETE');
+        await search();
+        await loadCollections();
+      }) }, ic('minus')),
+      s.editable && h('button', { title: 'Modifier les métadonnées', onclick: () => editSample(s) }, ic('edit')),
+      native
+        ? h('button', { title: 'Sauvegarder dans le dossier FL', onclick: guard(() => sendNative('save', targets(s))) }, ic('save'))
+        : h('a', { title: 'Télécharger', href: `/api/samples/${s.id}/download`, download: s.filename }, ic('download'))));
+  s.el = el;
+  s.star = star;
+  el.addEventListener('click', (e) => { if (!e.target.closest('button,a')) select(index, e); });
+  el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a')) activate(index); });
+  el.addEventListener('mousedown', (e) => {
+    if (native && !e.target.closest('button,a')) guard(() => sendNative('prepare', targets(s)))();
+  });
+  el.addEventListener('dragstart', (e) => {
+    if (native) {
+      e.preventDefault();
+      guard(() => sendNative('drag', targets(s)))();
+    } else {
+      const url = new URL(`/api/samples/${s.id}/download`, location.href).href;
+      e.dataTransfer.setData('DownloadURL', `application/octet-stream:${s.filename.replace(/:/g, '_')}:${url}`);
+      e.dataTransfer.setData('text/uri-list', url);
+    }
+  });
+  return el;
+}
+
+const targets = (s) => (selected.has(s.id) && selected.size > 1 ? items.filter((x) => selected.has(x.id)) : [s]);
+
+function select(index, e = {}) {
+  const s = items[index];
+  if (!s) return;
+  if (e.shiftKey && cursor >= 0) {
+    const [a, b] = [cursor, index].sort((x, y) => x - y);
+    for (let i = a; i <= b; i++) selected.add(items[i].id);
+  } else if (e.ctrlKey || e.metaKey) {
+    if (selected.has(s.id)) selected.delete(s.id);
+    else selected.add(s.id);
+    cursor = index;
+  } else {
+    selected = new Set([s.id]);
+    cursor = index;
+  }
+  items.forEach((x) => x.el.classList.toggle('selected', selected.has(x.id)));
+}
+
+async function toggleFavorite(s) {
+  await api(`/api/samples/${s.id}/favorite`, s.favorite ? 'DELETE' : 'PUT');
+  s.favorite = !s.favorite;
+  s.star.classList.toggle('on', s.favorite);
+}
+
+/* ---------- application Windows ---------- */
+async function ticket(s) {
+  const cached = tickets.get(s.id);
+  if (cached && Date.now() - cached.at < 8 * 60e3) return cached.value;
+  const value = await api(`/api/samples/${s.id}/ticket`, 'POST');
+  tickets.set(s.id, { at: Date.now(), value });
+  return value;
+}
+async function sendNative(cmd, list) {
+  const files = await Promise.all(list.slice(0, 100).map(ticket));
+  window.ipc.postMessage(JSON.stringify({ cmd, files }));
+}
+window.LS_native = (m) => {
+  if (m.type === 'toast') toast(m.message);
+  if (m.type === 'config') {
+    $('#local-library').textContent = m.library_dir || 'non lié';
+    $('#save-dir').textContent = m.save_dir;
+    $('#server-url').textContent = m.server_url;
+    $('#fl-state').textContent = m.fl_installed ? 'installé' : 'non installé';
+    $('#fl-folder').textContent = m.fl_folder;
+    $('#fl-status').textContent = m.fl_installed ? m.fl_status : '';
+  }
+  if (m.type === 'library_picked') {
+    $('#library-form').elements.namedItem('path').value = m.path;
+    guard(() => setLibrary(m.path))();
+  }
+};
+$$('[data-native]').forEach((b) => (b.onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: b.dataset.native }))));
+
+/* ---------- lecteur ---------- */
+const audio = $('#audio');
+// Le lecteur pilote l'élément audio ou, pour un MIDI, scoreDeck qui en imite l'interface.
+let deck = audio;
+const progress = () => (deck.duration ? deck.currentTime / deck.duration : 0);
+function drawPlayer() {
+  if (!current) return;
+  if (deck === scoreDeck) scoreDeck.draw($('#big-wave'));
+  else drawWave($('#big-wave'), current.peaks, progress());
+}
+function rate() {
+  const midi = deck === scoreDeck, bpm = midi ? scoreDeck.bpm : current?.bpm;
+  let r = 1;
+  const target = Number($('#project-bpm').value);
+  if ($('#sync').checked && current && bpm && target >= 40) {
+    r = target / bpm;
+    // L'audio se cale à l'octave la plus proche ; un MIDI se joue exactement au tempo demandé.
+    while (!midi && r > Math.SQRT2) r /= 2;
+    while (!midi && r < Math.SQRT1_2) r *= 2;
+  }
+  if (!midi) {
+    audio.preservesPitch = true;
+    audio.defaultPlaybackRate = r;
+  }
+  deck.playbackRate = r;
+}
+// Double-clic ou pochette : écoute pour l'audio et le MIDI, fiche détaillée pour le reste.
+function activate(index) {
+  const s = items[index];
+  if (!s) return;
+  if (s.family === 'audio' || isScore(s)) return play(index);
+  if (!selected.has(s.id)) select(index);
+  guard(() => details(s))();
+}
+async function playScore(s) {
+  $('#instrument').replaceChildren();
+  scoreDeck.loop = $('#loop').classList.contains('on');
+  if (!(await scoreDeck.load(s)) || current !== s) return;
+  rate();
+  await scoreDeck.play();
+  drawPlayer();
+  await scoreDeck.fillChoices($('#instrument'));
+}
+function play(index) {
+  const s = items[index];
+  if (!s) return;
+  if (!selected.has(s.id)) select(index);
+  cursor = index;
+  const midi = isScore(s);
+  if (!midi && s.family !== 'audio') return;
+  if (current && current !== s && current.family === 'audio' && current.el) drawWave(current.el.querySelector('canvas'), current.peaks);
+  deck.pause();
+  current = s;
+  deck = midi ? scoreDeck : audio;
+  $('#play').classList.remove('is-playing');
+  $('#player').classList.toggle('score', midi);
+  $('#time').textContent = $('#length').textContent = '0:00';
+  items.forEach((x) => x.el.classList.toggle('playing', x === s));
+  $('#art').style.setProperty('--hue', artHue(s));
+  $('#art').classList.add('on');
+  $('#art img')?.remove();
+  if (s.cover) $('#art').append(coverImage(s.pack_id));
+  $('#now').replaceChildren(h('b', {}, s.name), h('small', {}, [s.pack, s.key, s.bpm && `${fmtBpm(s.bpm)} BPM`].filter(Boolean).join(' · ')));
+  if (midi) {
+    scoreDeck.score = null;
+    drawPlayer();
+    guard(() => playScore(s))();
+    return;
+  }
+  audio.src = `/api/samples/${s.id}/audio?preview=1`;
+  audio.loop = $('#loop').classList.contains('on');
+  rate();
+  audio.play().catch((e) => { if (e.name !== 'AbortError') toast('Lecture impossible'); });
+  drawPlayer();
+}
+const togglePlay = () => (!current ? play(Math.max(cursor, 0)) : deck.paused ? deck.play() : deck.pause());
+function step(d) {
+  const i = Math.min(items.length - 1, Math.max(0, cursor + d));
+  if (!items[i]) return;
+  select(i);
+  play(i);
+  items[i].el.scrollIntoView({ block: 'nearest' });
+}
+function toggleLoop() { audio.loop = scoreDeck.loop = $('#loop').classList.toggle('on'); }
+$('#play').onclick = togglePlay;
+$('#prev').onclick = () => step(-1);
+$('#next').onclick = () => step(1);
+$('#loop').onclick = toggleLoop;
+$('#sync').onchange = rate;
+$('#project-bpm').oninput = rate;
+$('#volume').oninput = (e) => {
+  audio.volume = scoreDeck.volume = e.target.value;
+  e.target.style.setProperty('--fill', `${e.target.value * 100}%`);
+};
+$('#instrument').onchange = guard(async (e) => {
+  const list = e.target;
+  list.blur();
+  await scoreDeck.choose(list.value);
+  await scoreDeck.fillChoices(list);
+  drawPlayer();
+});
+audio.volume = 0.8;
+for (const d of [audio, scoreDeck]) {
+  d.onplay = () => { if (d === deck) $('#play').classList.add('is-playing'); };
+  d.onpause = () => {
+    if (d !== deck) return;
+    $('#play').classList.remove('is-playing');
+    if (d === scoreDeck) drawPlayer();
+  };
+}
+(function animate() {
+  if (current && !deck.paused && deck.duration) {
+    drawPlayer();
+    if (deck === audio && current.el && current.el.isConnected) drawWave(current.el.querySelector('canvas'), current.peaks, progress());
+  }
+  if (deck.duration) {
+    const t = fmtTime(deck.currentTime), d = fmtTime(deck.duration);
+    if ($('#time').textContent !== t) $('#time').textContent = t;
+    if ($('#length').textContent !== d) $('#length').textContent = d;
+  }
+  requestAnimationFrame(animate);
+})();
+$('#big-wave').onclick = (e) => {
+  if (!current || !deck.duration) return;
+  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left;
+  deck.currentTime = deck === scoreDeck ? scoreDeck.timeAt(x, r.width) : (x / r.width) * audio.duration;
+  drawPlayer();
+};
+document.addEventListener('keydown', (e) => {
+  if (!me || $('#dialog').open || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select')) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') togglePlay();
+  else if (k === 'arrowdown') step(1);
+  else if (k === 'arrowup') step(-1);
+  else if (k === 'l') toggleLoop();
+  else if (k === 'f' && items[cursor]) guard(() => toggleFavorite(items[cursor]))();
+  else return;
+  e.preventDefault();
+});
+
+/* ---------- fenêtres ---------- */
+function dialog(title, fields, onOk, okLabel = 'Valider', cancelLabel = 'Annuler') {
+  const d = $('#dialog'), f = $('#dialog-form');
+  f.replaceChildren(h('h3', {}, title), ...fields,
+    h('div', { className: 'row' },
+      h('button', { type: 'button', onclick: () => d.close() }, cancelLabel),
+      h('button', { className: 'primary', value: 'ok' }, okLabel)));
+  f.onsubmit = guard(async (e) => { e.preventDefault(); await onOk(new FormData(f)); d.close(); });
+  d.showModal();
+}
+const field = (label, el) => h('label', {}, label, el);
+const input = (name, value = '', extra = {}) => h('input', { name, value, ...extra });
+const choice = (name, options, value) => {
+  const s = h('select', { name }, options.map(([v, l]) => new Option(l, v)));
+  s.value = value;
+  return s;
+};
+
+async function details(s) {
+  const facts = [
+    ['Type', `${FAMILIES[s.family]} .${s.ext}`], ['Taille', fmtSize(s.size)], ['Pack', s.pack],
+    ['Contenu', s.info], ['Tempo', s.bpm && `${fmtBpm(s.bpm)} BPM`], ['Tonalité', s.key],
+    ['Durée', s.duration != null && fmtDur(s.duration)], ['Emplacement', s.rel_path],
+  ].filter(([, v]) => v);
+  const body = [h('dl', { className: 'facts' }, facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))];
+  if (s.plugins.length) {
+    body.push(h('h4', {}, s.plugins.length > 1 ? `Plugins (${s.plugins.length})` : 'Plugin'),
+      h('div', { className: 'plugins' }, s.plugins.map((p) => h('span', { className: 'chip' }, p))));
+  }
+  if (s.ext === 'zip') {
+    const zip = await api(`/api/samples/${s.id}/contents`);
+    body.push(h('h4', {}, `Dans l'archive (${zip.total})`),
+      h('ul', { className: 'entries' }, zip.entries.map((e) => h('li', {}, h('span', { title: e.name }, e.name), h('small', {}, fmtSize(e.size))))));
+  }
+  dialog(s.name, body, async () => {
+    if (native) return sendNative('save', [s]);
+    h('a', { href: `/api/samples/${s.id}/download`, download: s.filename }).click();
+  }, native ? 'Sauvegarder' : 'Télécharger', 'Fermer');
+}
+
+function editSample(s) {
+  const sound = s.family === 'audio';
+  const old = {
+    bpm: String(s.bpm ?? ''), key: s.key ? s.key.replace(' ', '') : '',
+    category: s.category, tags: s.tags.join(', '),
+    ...(sound ? { kind: s.kind || 'oneshot' } : { plugins: s.plugins.join(', ') }),
+  };
+  dialog(s.name, [
+    field('BPM', input('bpm', old.bpm)),
+    field('Tonalité (ex : Am, F#, Bbmaj)', input('key', old.key)),
+    field('Catégorie', input('category', old.category)),
+    sound ? field('Type', choice('kind', [['loop', 'Loop'], ['oneshot', 'One-shot']], old.kind))
+      : field('VST / plugins (séparés par des virgules)', input('plugins', old.plugins)),
+    field('Tags (séparés par des virgules)', input('tags', old.tags)),
+  ], async (d) => {
+    const body = {};
+    for (const k of Object.keys(old)) if (d.get(k) !== old[k]) body[k] = d.get(k);
+    if (body.tags !== undefined) body.tags = body.tags.split(',');
+    if (body.plugins !== undefined) body.plugins = body.plugins.split(',');
+    await api(`/api/samples/${s.id}`, 'PATCH', body);
+    await search();
+    await loadFacets();
+  });
+}
+
+async function collectDialog(s) {
+  const mine = (await api('/api/collections')).filter((c) => c.mine);
+  const list = targets(s);
+  dialog(`Ajouter ${list.length > 1 ? `${list.length} fichiers` : s.name}`, [
+    field('Collection', choice('id', [...mine.map((c) => [c.id, c.name]), ['', '➕ Nouvelle collection']], mine[0] ? String(mine[0].id) : '')),
+    field('Nom (si nouvelle)', input('name')),
+  ], async (d) => {
+    const id = d.get('id') || (await api('/api/collections', 'POST', { name: d.get('name') })).id;
+    for (const x of list) await api(`/api/collections/${id}/samples/${x.id}`, 'PUT');
+    await loadCollections();
+    toast('Ajouté à la collection');
+  }, 'Ajouter');
+}
+
+/* ---------- barre latérale ---------- */
+// Sélecteur du panneau de gauche : tout, les samples ou les presets.
+let treeFamily = localStorage.getItem('tree') || '';
+const treeCount = (f) => (treeFamily === 'audio' ? f.samples : treeFamily === 'preset' ? f.presets : f.count);
+const treeDetail = (f) => `${f.samples} sample(s) · ${f.presets} preset(s)`;
+const thumb = (pack) => h('span', { className: 'thumb' }, pack && coverImage(pack));
+function openTreeItem(next) {
+  familyInput.value = treeFamily;
+  syncColumns();
+  openScope(next);
+}
+$$('[data-tree]').forEach((b) => (b.onclick = guard(async () => {
+  treeFamily = b.dataset.tree;
+  localStorage.setItem('tree', treeFamily);
+  familyInput.value = treeFamily;
+  syncColumns();
+  await loadTree();
+  if ($('#view-search').hidden) return;
+  await search();
+  // Le dossier ou le pack ouvert n'a rien de ce type : revenir à la racine plutôt qu'à une liste vide.
+  if (!total && (scope.folder || $('[data-f=pack]').value)) openScope({});
+})));
+
+async function folderNodes(path) {
+  const list = await api(`/api/folders?path=${encodeURIComponent(path)}`);
+  return list.filter(treeCount).map((f) => {
+    const children = h('div', { className: 'children', hidden: true });
+    const toggle = h('button', { className: 'mini chev', title: 'Déplier', onclick: guard(async () => {
+      if (!children.hasChildNodes()) children.append(...await folderNodes(f.path));
+      children.hidden = !children.hidden;
+      toggle.classList.toggle('open', !children.hidden);
+    }) });
+    toggle.innerHTML = '<svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>';
+    return h('div', {},
+      h('div', { className: 'item' }, toggle,
+        !path && thumb(f.cover),
+        h('button', { className: 'label', 'data-folder': f.path, title: f.path, onclick: () => openTreeItem({ folder: f.path }) }, f.name),
+        h('small', { title: treeDetail(f) }, String(treeCount(f)))),
+      children);
+  });
+}
+async function loadTree() {
+  $$('[data-tree]').forEach((b) => b.classList.toggle('active', b.dataset.tree === treeFamily));
+  const [nodes, packs] = await Promise.all([folderNodes(''), api('/api/packs')]);
+  $('#tree').replaceChildren(...(nodes.length ? nodes : [h('span', { className: 'dim' }, 'Vide')]));
+  const imported = packs.filter((p) => p.source === 'up' && treeCount(p));
+  $('#imported-title').hidden = !imported.length;
+  $('#imported').replaceChildren(...imported.map((p) => h('div', { className: 'item' },
+    thumb(p.cover && p.id),
+    h('button', { className: 'label', 'data-pack': String(p.id), title: p.name, onclick: () => openTreeItem({ pack: String(p.id) }) }, p.name),
+    h('small', { title: treeDetail(p) }, String(treeCount(p))))));
+  markScope();
+}
+function markScope() {
+  const searching = ['explore', 'favorites', 'mine'].includes(view);
+  $$('[data-folder]').forEach((b) => b.classList.toggle('active', searching && b.dataset.folder === scope.folder));
+  $$('#imported [data-pack]').forEach((b) => b.classList.toggle('active', searching && b.dataset.pack === $('[data-f=pack]').value));
+  $$('[data-collection]').forEach((b) => b.classList.toggle('active', searching && b.dataset.collection === scope.collection));
+}
+
+const collectionNames = new Map();
+async function loadCollections() {
+  const list = await api('/api/collections');
+  collectionNames.clear();
+  list.forEach((c) => collectionNames.set(String(c.id), c.name));
+  $('#collections').replaceChildren(...list.map((c) => h('div', { className: 'item' },
+    h('button', { className: 'label', 'data-collection': String(c.id), onclick: () => openScope({ collection: String(c.id) }) },
+      c.mine ? c.name : `${c.name} (${c.owner})`),
+    h('small', {}, String(c.count)),
+    c.count > 0 && h('a', { className: 'mini', href: `/api/collections/${c.id}/zip`, title: 'Télécharger en ZIP', download: '' }, ic('download')),
+    c.mine && h('button', { className: 'mini', title: c.shared ? 'Partagée : rendre privée' : 'Privée : partager',
+      onclick: guard(async () => { await api(`/api/collections/${c.id}`, 'PATCH', { shared: !c.shared }); await loadCollections(); }) }, ic(c.shared ? 'globe' : 'lock')),
+    c.mine && h('button', { className: 'mini', title: 'Supprimer', onclick: guard(async () => {
+      if (!confirm(`Supprimer la collection « ${c.name} » ?`)) return;
+      await api(`/api/collections/${c.id}`, 'DELETE');
+      if (scope.collection === String(c.id)) showView('explore');
+      await loadCollections();
+    }) }, ic('close')))));
+  markScope();
+}
+$('#new-collection').onclick = () => dialog('Nouvelle collection', [field('Nom', input('name', '', { required: true }))],
+  async (d) => { await api('/api/collections', 'POST', { name: d.get('name') }); await loadCollections(); });
+
+async function loadSearches() {
+  const list = await api('/api/searches');
+  $('#searches').replaceChildren(...list.map((s) => h('div', { className: 'item' },
+    h('button', { className: 'label', onclick: () => {
+      const params = Object.fromEntries(new URLSearchParams(s.query));
+      applyFilters(params);
+      showView(params.favorite ? 'favorites' : params.owner ? 'mine' : 'explore', true);
+    } }, s.name),
+    h('button', { className: 'mini', title: 'Supprimer', onclick: guard(async () => { await api(`/api/searches/${s.id}`, 'DELETE'); await loadSearches(); }) }, ic('close')))));
+}
+$('#save-search').onclick = () => {
+  const query = queryString();
+  if (!query) return toast('Aucun filtre à enregistrer');
+  dialog('Enregistrer la recherche', [field('Nom', input('name', $('#q').value, { required: true }))],
+    async (d) => { await api('/api/searches', 'POST', { name: d.get('name'), query }); await loadSearches(); }, 'Enregistrer');
+};
+
+async function loadFacets() {
+  const [f, packs] = await Promise.all([api('/api/facets'), api('/api/packs')]);
+  packList = packs;
+  const fill = (name, options) => {
+    const s = $(`select[data-f=${name}]`), keep = s.value;
+    s.length = 1;
+    options.forEach(([v, l]) => s.add(new Option(l, v)));
+    if (keep && !options.some(([v]) => String(v) === keep)) s.add(new Option(keep, keep));
+    s.value = keep;
+  };
+  const families = Object.fromEntries(f.families.map((x) => [x.value, x.count]));
+  $$('[data-family]').forEach((b) => {
+    const n = b.dataset.family ? families[b.dataset.family] || 0 : f.families.reduce((a, x) => a + x.count, 0);
+    b.querySelector('small').textContent = n;
+    b.classList.toggle('void', !n);
+  });
+  fill('category', f.categories.map((x) => [x.value, `${x.value} (${x.count})`]));
+  fill('plugin', f.plugins.map((x) => [x.value, `${x.value} (${x.count})`]));
+  fill('tag', f.tags.map((x) => [x.value, `${x.value} (${x.count})`]));
+  fill('ext', f.formats.map((x) => [x.value, `${x.value.toUpperCase()} (${x.count})`]));
+  fill('pack', packs.map((p) => [String(p.id), `${p.name} (${p.count})`]));
+}
+
+/* ---------- packs ---------- */
+document.addEventListener('pointermove', (e) => {
+  const card = e.target.closest && e.target.closest('.card,.panel');
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty('--mx', `${e.clientX - r.left}px`);
+  card.style.setProperty('--my', `${e.clientY - r.top}px`);
+});
+const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} Go` : `${(n / 1e6).toFixed(1)} Mo`);
+async function loadPacks() {
+  const packs = await api('/api/packs');
+  $('#packs').replaceChildren(...packs.map((p) => h('div', { className: 'card' },
+    h('div', { className: p.cover ? 'cover pic' : 'cover', style: `--hue:${hash(p.name) % 360}` },
+      h('span', {}, p.name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()),
+      // La copie floutée remplit le cadre : la pochette reste entière devant.
+      p.cover && coverImage(p.id, 'back'),
+      p.cover && coverImage(p.id)),
+    h('h3', {}, p.name),
+    h('div', { className: 'dim' }, [p.genre, p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')),
+    h('div', {}, p.description),
+    h('div', { className: 'dim' }, `${p.count} fichiers · ${fmtSize(p.size)}`),
+    h('div', { className: 'row' },
+      h('button', { className: 'primary', onclick: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }, 'Ouvrir'),
+      h('a', { className: 'button', href: `/api/packs/${p.id}/zip`, download: '' }, 'ZIP'),
+      p.editable && h('button', { className: 'icon', title: 'Modifier le pack', onclick: () => editPack(p) }, ic('edit')),
+      p.editable && p.source === 'up' && h('button', { onclick: guard(async () => {
+        if (!confirm(`Supprimer définitivement le pack « ${p.name} » et ses ${p.count} fichiers ?`)) return;
+        await api(`/api/packs/${p.id}`, 'DELETE');
+        await Promise.all([loadPacks(), loadFacets(), loadTree()]);
+      }) }, 'Supprimer')))));
+  if (!packs.length) $('#packs').append(h('div', { className: 'empty' }, 'Aucun pack pour le moment.'));
+}
+function editPack(p) {
+  dialog('Modifier le pack', [
+    p.source === 'up' && field('Nom', input('name', p.name)),
+    field('Genre', input('genre', p.genre)),
+    field('Description', h('textarea', { name: 'description', value: p.description })),
+    field('Visibilité', choice('visibility', [['shared', 'Partagé'], ['private', 'Privé']], p.visibility)),
+  ].filter(Boolean), async (d) => {
+    await api(`/api/packs/${p.id}`, 'PATCH', Object.fromEntries(d));
+    await Promise.all([loadPacks(), loadFacets(), loadTree()]);
+  });
+}
+
+/* ---------- import ---------- */
+// Même liste que `server/src/formats.rs` ; le serveur reste juge.
+const IMPORTABLE = new RegExp(`\\.(${[
+  'wav|mp3|flac|ogg|aiff?|m4a',
+  'fxp|fxb|vstpreset|fst|aupreset|vital|vitalbank|vitaltable|serumpreset|nmsv|nksfx?|nk[imb]|ens|ism|nrkt|ksd|nfm8|h2p|h4p',
+  'syx|sf[23z]|dspreset|dslibrary|exs|ad[gv]|ffp|vpreset|spf2?|sbf|phaseplant|phasebank|multipass|pgtx|prt_omn|mlt_omn',
+  'bwpreset|mx(snd|grp|fx|prj)|repatch|pst|helm|nxp|preset',
+  'midi?|rmi|kar|fsc|musicxml|mxl|msc[zx]|gp[345x]?|sib|dorico|abc',
+  'flp|al[scp]|cpr|rpp|ptx|song|bwproject|rns|reason',
+  'zip|rar|7z',
+  // Couvertures de pack.
+  'jpe?g|png|webp|gif|bmp',
+].join('|')})$`, 'i');
+function setPicked(list) {
+  picked = list.filter(([, path]) => IMPORTABLE.test(path));
+  $('#picked').textContent = picked.length ? `${picked.length} fichier(s) prêt(s)` : 'Aucun fichier reconnu';
+  const name = $('#upload-form').elements.namedItem('name');
+  if (!name.value && picked.length) {
+    const first = picked[0][1];
+    name.value = first.includes('/') ? first.split('/')[0] : first.replace(/\.[^.]+$/, '');
+  }
+}
+const fromInput = (e) => setPicked([...e.target.files].map((f) => [f, f.webkitRelativePath || f.name]));
+$('#pick-files').onchange = fromInput;
+$('#pick-folder').onchange = fromInput;
+
+async function walkEntry(entry, prefix, out) {
+  if (entry.isFile) {
+    out.push([await new Promise((ok, ko) => entry.file(ok, ko)), prefix + entry.name]);
+  } else {
+    const reader = entry.createReader();
+    for (;;) {
+      const batch = await new Promise((ok, ko) => reader.readEntries(ok, ko));
+      if (!batch.length) break;
+      for (const child of batch) await walkEntry(child, `${prefix}${entry.name}/`, out);
+    }
+  }
+}
+// Un fichier lâché à côté de la zone ne doit pas remplacer la page.
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, (e) => {
+    if (e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault();
+  });
+}
+const drop = $('#drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', guard(async (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  const plain = [...e.dataTransfer.files].map((f) => [f, f.name]);
+  const out = [];
+  for (const entry of entries) await walkEntry(entry, '', out);
+  setPicked(entries.length ? out : plain);
+}));
+
+$('#upload-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const form = e.target;
+  if (!picked.length) return toast('Ajoute des fichiers');
+  const data = new FormData(form);
+  for (const [file, path] of picked) data.append('files', file, path);
+  const xhr = new XMLHttpRequest(), bar = $('#progress'), button = form.querySelector('button.primary');
+  bar.hidden = false;
+  button.disabled = true;
+  xhr.upload.onprogress = (p) => p.lengthComputable && (bar.value = p.loaded / p.total);
+  xhr.onloadend = guard(async () => {
+    bar.hidden = true;
+    button.disabled = false;
+    let body = {};
+    try { body = JSON.parse(xhr.responseText); } catch { /* réponse vide */ }
+    if (xhr.status !== 200) return toast(body.error || 'Échec de l’envoi');
+    toast(`Pack publié : ${body.count} fichiers`);
+    form.reset();
+    picked = [];
+    $('#picked').textContent = '';
+    if (uploadOnly) return;
+    applyFilters({ pack: String(body.id) });
+    await loadFacets();
+    showView('explore', true);
+    watchScan();
+  });
+  xhr.open('POST', '/api/packs');
+  xhr.send(data);
+});
+
+/* ---------- réglages et analyse ---------- */
+async function loadSettings() {
+  const s = await api('/api/status');
+  $('#native-panel').hidden = !native;
+  if (native) window.ipc.postMessage(JSON.stringify({ cmd: 'config' }));
+  $('#library-panel').hidden = !me.is_admin;
+  $('#pick-library').hidden = !native;
+  if (me.is_admin) $('#library-form').elements.namedItem('path').value = s.library_dir || '';
+  $('#library-state').textContent =
+    `${s.samples} fichiers indexés${s.errors ? `, ${s.errors} illisibles` : ''}.${s.library_ok ? '' : ' Dossier principal introuvable.'}`;
+}
+async function setLibrary(path) {
+  if (!confirm(`Prendre les samples dans « ${path} » ? Ceux absents de ce dossier sortent de l’index.`)) return;
+  await api('/api/settings/library', 'PUT', { path });
+  // L'application relie ce même dossier si le serveur tourne sur ce PC.
+  if (native) window.ipc.postMessage(JSON.stringify({ cmd: 'library_changed', path }));
+  toast('Dossier enregistré, analyse en cours');
+  await loadSettings();
+  watchScan();
+}
+$('#library-form').addEventListener('submit', guard(async (e) => {
+  e.preventDefault();
+  await setLibrary(e.target.elements.namedItem('path').value.trim());
+}));
+$('#pick-library').onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: 'pick_library' }));
+$('#rescan').onclick = guard(async () => { await api('/api/scan', 'POST'); watchScan(); });
+
+let watching = false;
+async function watchScan() {
+  if (watching) return;
+  watching = true;
+  let worked = false;
+  try {
+    for (;;) {
+      const s = await api('/api/status');
+      $('#scan-status').textContent = s.scanning ? `Analyse ${s.done}/${s.total}…` : '';
+      if (!s.scanning) break;
+      worked = true;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    await Promise.all([loadTree(), loadFacets()]);
+    if (worked && ['explore', 'favorites', 'mine'].includes(view) && !selected.size) await search();
+  } catch (e) {
+    toast(e.message);
+  } finally { watching = false; }
+}
+
+// Fenêtre « Envoyer » ouverte depuis le menu Tools de FL Studio.
+const uploadOnly = new URLSearchParams(location.search).has('upload');
+if (uploadOnly) {
+  document.body.classList.add('upload-only');
+  $('#view-import h2').textContent = 'Envoyer sur LegaBrowser';
+}
+
+// La synchronisation de l'onglet FL tourne sans navigateur : elle reçoit sa propre session.
+async function linkDevice() {
+  const { token } = await api('/api/auth/device', 'POST');
+  window.ipc.postMessage(JSON.stringify({ cmd: 'device', token }));
+}
+
+async function start() {
+  const info = await api('/api/auth/me');
+  if (!info.user) return showAuth();
+  me = info.user;
+  $('#auth').hidden = true;
+  $('#app').hidden = false;
+  $('#who').textContent = me.username + (me.is_admin ? ' (admin)' : '');
+  $('#who').dataset.initial = me.username.slice(0, 1).toUpperCase();
+  const note = $('select[data-f=key]');
+  if (note.length === 1) NOTES.forEach((n) => note.add(new Option(n, n)));
+  if (native) guard(linkDevice)();
+  if (uploadOnly) return showView('import');
+  const initial = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+  if (!location.hash && treeFamily) initial.family = treeFamily;
+  await Promise.all([loadTree(), loadCollections(), loadSearches(), loadFacets()]);
+  applyFilters(initial);
+  showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : 'explore', true);
+  watchScan();
+}
+guard(start)();

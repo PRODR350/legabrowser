@@ -1,0 +1,11 @@
+[workspace]
+members = ["server", "desktop"]
+default-members = ["server"]
+resolver = "2"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

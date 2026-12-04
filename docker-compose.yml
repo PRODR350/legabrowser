@@ -1,0 +1,22 @@
+name: legabrowser
+
+services:
+  legabrowser:
+    build: .
+    image: legabrowser:latest
+    container_name: legabrowser
+    restart: unless-stopped
+    ports:
+      - "${LS_HOST:-127.0.0.1}:${LS_PORT:-8787}:8787"
+    environment:
+      LS_ALLOW_REGISTRATION: ${LS_ALLOW_REGISTRATION:-true}
+      LS_MAX_UPLOAD_MB: ${LS_MAX_UPLOAD_MB:-2048}
+      LS_SECURE_COOKIE: ${LS_SECURE_COOKIE:-false}
+    volumes:
+      - "${LIBRARY_PATH:-./library}:/library:ro"
+      - data:/data
+
+volumes:
+  data:
+    # LS_VOLUME reprend le volume d'une installation « LegaSplice » (écrit dans .env par maj-docker.sh).
+    name: ${LS_VOLUME:-legabrowser-data}

@@ -1,0 +1,470 @@
+//! Recherche multicritère sur les samples.
+
+use crate::auth::User;
+use crate::error::{not_found, Res};
+use crate::{meta, Shared};
+use axum::extract::{Path, Query, State};
+use axum::Json;
+use rusqlite::types::Value;
+use rusqlite::{params_from_iter, Connection, Row};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Filter {
+    pub q: String,
+    pub key: String,
+    pub mode: String,
+    pub compatible: String,
+    pub bpm_min: String,
+    pub bpm_max: String,
+    pub bpm_double: String,
+    pub kind: String,
+    pub category: String,
+    pub pack: String,
+    pub tag: String,
+    pub ext: String,
+    pub family: String,
+    pub plugin: String,
+    /// "up" : les seuls fichiers importés par les utilisateurs.
+    pub root: String,
+    pub dur_min: String,
+    pub dur_max: String,
+    pub folder: Option<String>,
+    pub owner: String,
+    pub favorite: String,
+    pub collection: String,
+    pub sort: String,
+    pub dir: String,
+    pub seed: String,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Sample {
+    pub id: i64,
+    pub name: String,
+    pub filename: String,
+    pub pack_id: i64,
+    pub pack: String,
+    pub owner: Option<String>,
+    pub root: String,
+    pub rel_path: String,
+    pub folder: String,
+    pub ext: String,
+    pub size: i64,
+    pub duration: Option<f64>,
+    pub sample_rate: Option<i64>,
+    pub channels: Option<i64>,
+    pub bit_depth: Option<i64>,
+    pub bpm: Option<f64>,
+    pub bpm_src: Option<String>,
+    pub key: Option<String>,
+    pub key_src: Option<String>,
+    pub camelot: Option<String>,
+    pub kind: Option<String>,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub peaks: Vec<u8>,
+    pub status: i64,
+    pub downloads: i64,
+    pub favorite: bool,
+    pub editable: bool,
+    pub family: String,
+    pub plugins: Vec<String>,
+    pub info: String,
+    /// Le pack a une image de couverture.
+    pub cover: bool,
+}
+
+const FROM: &str = "FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN users u ON u.id=p.owner_id";
+
+const COLUMNS: &str = "s.id,s.name,s.filename,p.id,p.name,u.username,s.root,s.rel_path,s.folder,s.ext,
+    s.size,s.duration,s.sample_rate,s.channels,s.bit_depth,s.bpm,s.bpm_src,s.key_note,s.key_mode,
+    s.key_src,s.kind,s.category,s.tags,s.peaks,s.status,s.downloads,p.owner_id,s.family,s.plugins,s.info,p.cover<>''";
+
+#[derive(Default)]
+pub struct Sql {
+    pub clauses: Vec<String>,
+    pub params: Vec<Value>,
+}
+
+impl Sql {
+    fn add(&mut self, clause: impl Into<String>, values: impl IntoIterator<Item = Value>) {
+        self.clauses.push(clause.into());
+        self.params.extend(values);
+    }
+    pub fn where_sql(&self) -> String {
+        self.clauses.iter().map(|c| format!("({c})")).collect::<Vec<_>>().join(" AND ")
+    }
+    pub fn visible(user: &User) -> Sql {
+        let mut s = Sql::default();
+        s.add(
+            "p.visibility='shared' OR p.owner_id=? OR ?",
+            [Value::from(user.id), Value::from(i64::from(user.is_admin))],
+        );
+        s
+    }
+}
+
+fn text(s: impl Into<String>) -> Value {
+    Value::Text(s.into())
+}
+
+fn like(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+fn number(s: &str) -> Option<f64> {
+    s.trim().replace(',', ".").parse().ok()
+}
+
+fn key_clause(sql: &mut Sql, keys: &[(u8, Option<bool>)]) {
+    let mut parts = Vec::new();
+    let mut values = Vec::new();
+    for (note, minor) in keys {
+        match minor {
+            Some(m) => {
+                parts.push("(s.key_note=? AND s.key_mode=?)");
+                values.push(Value::from(i64::from(*note)));
+                values.push(text(if *m { "min" } else { "maj" }));
+            }
+            None => {
+                parts.push("s.key_note=?");
+                values.push(Value::from(i64::from(*note)));
+            }
+        }
+    }
+    sql.add(parts.join(" OR "), values);
+}
+
+fn bpm_clause(sql: &mut Sql, min: f64, max: f64, double: bool) {
+    let factors: &[f64] = if double { &[1.0, 0.5, 2.0] } else { &[1.0] };
+    let parts = vec!["s.bpm BETWEEN ? AND ?"; factors.len()].join(" OR ");
+    let values = factors
+        .iter()
+        .flat_map(|f| [Value::Real(min * f - 0.05), Value::Real(max * f + 0.05)])
+        .collect::<Vec<_>>();
+    sql.add(parts, values);
+}
+
+/// Mots libres, "expression exacte", -exclusion, et préfixes key: bpm: pack: tag: cat: type: ext: vst:
+fn free_text(sql: &mut Sql, q: &str) {
+    let mut words = Vec::new();
+    for (i, chunk) in q.split('"').enumerate() {
+        if i % 2 == 1 {
+            words.push(chunk.to_string());
+        } else {
+            words.extend(chunk.split_whitespace().map(str::to_string));
+        }
+    }
+    const ANY: &str = "s.rel_path LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR s.tags LIKE ? ESCAPE '\\'
+        OR s.category LIKE ? ESCAPE '\\' OR IFNULL(u.username,'') LIKE ? ESCAPE '\\' OR s.plugins LIKE ? ESCAPE '\\'";
+    for word in words.iter().filter(|w| !w.is_empty()) {
+        let (negate, word) = match word.strip_prefix('-') {
+            Some(w) if !w.is_empty() => (true, w),
+            _ => (false, word.as_str()),
+        };
+        let mut part = Sql::default();
+        let field = word.split_once(':').filter(|(_, v)| !v.is_empty());
+        match field.map(|(f, v)| (f.to_ascii_lowercase(), v)) {
+            Some((f, v)) if f == "key" => match meta::parse_user_key(v) {
+                Some(k) => key_clause(&mut part, &[k]),
+                None => part.add("0", []),
+            },
+            Some((f, v)) if f == "bpm" => {
+                let (a, b) = v.split_once('-').unwrap_or((v, v));
+                match (number(a), number(b)) {
+                    (Some(a), Some(b)) => bpm_clause(&mut part, a, b, false),
+                    _ => part.add("0", []),
+                }
+            }
+            Some((f, v)) if f == "pack" => part.add("p.name LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
+            Some((f, v)) if f == "name" => part.add("s.name LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
+            Some((f, v)) if f == "tag" => part.add("s.tags LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
+            Some((f, v)) if f == "cat" => part.add("s.category=?", [text(v.to_lowercase())]),
+            Some((f, v)) if f == "vst" => part.add("s.plugins LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
+            Some((f, v)) if f == "type" => part.add("s.kind=?", [text(v.to_lowercase())]),
+            Some((f, v)) if f == "ext" => part.add("s.ext=?", [text(v.to_lowercase())]),
+            Some((f, v)) if f == "user" => part.add("u.username LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
+            _ => {
+                let pattern = format!("%{}%", like(word));
+                part.add(ANY, std::iter::repeat_n(text(pattern), 6));
+            }
+        }
+        let clause = part.where_sql();
+        let clause = if negate { format!("NOT IFNULL(({clause}),0)") } else { clause };
+        sql.add(clause, part.params);
+    }
+}
+
+pub fn build(user: &User, f: &Filter) -> Sql {
+    let mut sql = Sql::visible(user);
+    free_text(&mut sql, &f.q);
+
+    if let Some((note, mode)) = meta::parse_user_key(&f.key) {
+        let mode = match f.mode.as_str() {
+            "min" => Some(true),
+            "maj" => Some(false),
+            _ => mode,
+        };
+        match (f.compatible == "1", mode) {
+            (true, Some(m)) => {
+                let keys: Vec<_> =
+                    meta::compatible_keys(note, m).iter().map(|k| (k.0, Some(k.1))).collect();
+                key_clause(&mut sql, &keys);
+            }
+            _ => key_clause(&mut sql, &[(note, mode)]),
+        }
+    } else if f.mode == "min" || f.mode == "maj" {
+        sql.add("s.key_mode=?", [text(f.mode.clone())]);
+    }
+
+    let (min, max) = (number(&f.bpm_min), number(&f.bpm_max));
+    if min.is_some() || max.is_some() {
+        bpm_clause(&mut sql, min.unwrap_or(0.0), max.unwrap_or(999.0), f.bpm_double == "1");
+    }
+    for (value, column) in [(&f.kind, "s.kind"), (&f.category, "s.category"), (&f.ext, "s.ext"), (&f.family, "s.family")] {
+        if !value.is_empty() {
+            sql.add(format!("{column}=?"), [text(value.clone())]);
+        }
+    }
+    if let Ok(id) = f.pack.parse::<i64>() {
+        sql.add("p.id=?", [Value::from(id)]);
+    }
+    if !f.tag.is_empty() {
+        sql.add("s.tags LIKE ? ESCAPE '\\'", [text(format!("%,{},%", like(&f.tag)))]);
+    }
+    if !f.plugin.is_empty() {
+        sql.add("s.plugins LIKE ? ESCAPE '\\'", [text(format!("%,{},%", like(&f.plugin)))]);
+    }
+    if f.root == "up" {
+        sql.add("s.root='up'", []);
+    }
+    if let Some(v) = number(&f.dur_min) {
+        sql.add("s.duration>=?", [Value::Real(v)]);
+    }
+    if let Some(v) = number(&f.dur_max) {
+        sql.add("s.duration<=?", [Value::Real(v)]);
+    }
+    if let Some(folder) = &f.folder {
+        if !folder.is_empty() {
+            sql.add(
+                "s.root='lib' AND (s.folder=? OR s.folder LIKE ? ESCAPE '\\')",
+                [text(folder.clone()), text(format!("{}/%", like(folder)))],
+            );
+        }
+    }
+    if f.owner == "me" {
+        sql.add("p.owner_id=?", [Value::from(user.id)]);
+    }
+    if f.favorite == "1" {
+        sql.add(
+            "EXISTS(SELECT 1 FROM favorites WHERE sample_id=s.id AND user_id=?)",
+            [Value::from(user.id)],
+        );
+    }
+    if let Ok(id) = f.collection.parse::<i64>() {
+        sql.add(
+            "EXISTS(SELECT 1 FROM collection_items i JOIN collections c ON c.id=i.collection_id
+             WHERE i.sample_id=s.id AND c.id=? AND (c.user_id=? OR c.shared=1))",
+            [Value::from(id), Value::from(user.id)],
+        );
+    }
+    sql
+}
+
+fn list(joined: &str) -> Vec<String> {
+    joined.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
+fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
+    let key_note: Option<u8> = r.get(17)?;
+    let key_mode: Option<String> = r.get(18)?;
+    let key = key_note.zip(key_mode);
+    let tags: String = r.get(22)?;
+    let owner_id: Option<i64> = r.get(26)?;
+    Ok(Sample {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        filename: r.get(2)?,
+        pack_id: r.get(3)?,
+        pack: r.get(4)?,
+        owner: r.get(5)?,
+        root: r.get(6)?,
+        rel_path: r.get(7)?,
+        folder: r.get(8)?,
+        ext: r.get(9)?,
+        size: r.get(10)?,
+        duration: r.get(11)?,
+        sample_rate: r.get(12)?,
+        channels: r.get(13)?,
+        bit_depth: r.get(14)?,
+        bpm: r.get(15)?,
+        bpm_src: r.get(16)?,
+        key: key.as_ref().map(|(n, m)| meta::key_label(*n, m)),
+        key_src: r.get(19)?,
+        camelot: key.as_ref().map(|(n, m)| meta::camelot(*n, m == "min")),
+        kind: r.get(20)?,
+        category: r.get(21)?,
+        tags: list(&tags),
+        peaks: r.get::<_, Option<Vec<u8>>>(23)?.unwrap_or_default(),
+        status: r.get(24)?,
+        downloads: r.get(25)?,
+        cover: r.get(30)?,
+        favorite: r.get(31)?,
+        editable: user.is_admin || owner_id == Some(user.id),
+        family: r.get(27)?,
+        plugins: list(&r.get::<_, String>(28)?),
+        info: r.get(29)?,
+    })
+}
+
+pub fn fetch(c: &Connection, user: &User, mut sql: Sql, order: &str, limit: i64, offset: i64) -> rusqlite::Result<Vec<Sample>> {
+    let query = format!(
+        "SELECT {COLUMNS}, EXISTS(SELECT 1 FROM favorites f WHERE f.sample_id=s.id AND f.user_id=?)
+         {FROM} WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
+        sql.where_sql()
+    );
+    sql.params.insert(0, Value::from(user.id));
+    sql.params.push(Value::from(limit));
+    sql.params.push(Value::from(offset));
+    c.prepare(&query)?
+        .query_map(params_from_iter(sql.params), |r| row(r, user))?
+        .collect()
+}
+
+pub fn one(c: &Connection, user: &User, id: i64) -> Res<Sample> {
+    let mut sql = Sql::visible(user);
+    sql.add("s.id=?", [Value::from(id)]);
+    fetch(c, user, sql, "s.id", 1, 0)?.pop().ok_or_else(not_found)
+}
+
+pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filter>) -> Res<Json<serde_json::Value>> {
+    let sql = build(&user, &f);
+    let dir = if f.dir == "desc" { "DESC" } else { "ASC" };
+    let seed = f.seed.parse::<i64>().unwrap_or(1).rem_euclid(100_000) + 7;
+    let order = match f.sort.as_str() {
+        "bpm" => format!("s.bpm IS NULL, s.bpm {dir}, s.name COLLATE NOCASE"),
+        "key" => format!("s.key_note IS NULL, s.key_note {dir}, s.key_mode, s.name COLLATE NOCASE"),
+        "pack" => format!("p.name COLLATE NOCASE {dir}, s.rel_path COLLATE NOCASE"),
+        // Les fichiers sans catégorie ou sans plugin restent en fin de liste dans les deux sens.
+        "category" => format!("s.category='autre', s.category {dir}, s.name COLLATE NOCASE"),
+        "vst" => format!("s.plugins='', s.plugins COLLATE NOCASE {dir}, s.name COLLATE NOCASE"),
+        "type" => format!(
+            "CASE s.family WHEN 'audio' THEN 0 WHEN 'preset' THEN 1 WHEN 'midi' THEN 2 WHEN 'project' THEN 3 ELSE 4 END {dir},
+             s.ext {dir}, s.name COLLATE NOCASE"
+        ),
+        "duration" => format!("s.duration IS NULL, s.duration {dir}, s.id"),
+        "added" => format!("s.added_at {dir}, s.id {dir}"),
+        "popular" => format!("s.downloads {dir}, s.name COLLATE NOCASE"),
+        "random" => format!("((s.id * {seed} * 2654435761) % 1000003), s.id"),
+        _ => format!("s.name COLLATE NOCASE {dir}, s.id"),
+    };
+    let c = app.db.lock().unwrap();
+    let total: i64 = c.query_row(
+        &format!("SELECT COUNT(*) {FROM} WHERE {}", sql.where_sql()),
+        params_from_iter(sql.params.iter()),
+        |r| r.get(0),
+    )?;
+    let limit = f.limit.unwrap_or(100).clamp(1, 500);
+    let items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
+    Ok(Json(serde_json::json!({ "total": total, "items": items })))
+}
+
+pub async fn get_one(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<Sample>> {
+    let c = app.db.lock().unwrap();
+    Ok(Json(one(&c, &user, id)?))
+}
+
+/// Valeurs d'une colonne avec leur effectif, par ordre alphabétique.
+fn counts(c: &Connection, user: &User, column: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let sql = Sql::visible(user);
+    c.prepare(&format!(
+        "SELECT {column}, COUNT(*) {FROM} WHERE {} AND {column} IS NOT NULL GROUP BY 1 ORDER BY 1 COLLATE NOCASE",
+        sql.where_sql()
+    ))?
+    .query_map(params_from_iter(sql.params), |r| {
+        Ok(serde_json::json!({ "value": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? }))
+    })?
+    .collect()
+}
+
+/// Effectifs d'une colonne contenant une liste ",a,b," : les 200 plus fréquents, rangés par nom.
+fn list_counts(c: &Connection, user: &User, column: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let sql = Sql::visible(user);
+    let mut found = std::collections::HashMap::<String, i64>::new();
+    let mut st = c.prepare(&format!("SELECT {column} {FROM} WHERE {} AND {column}<>''", sql.where_sql()))?;
+    let mut rows = st.query(params_from_iter(sql.params))?;
+    while let Some(r) = rows.next()? {
+        for v in list(&r.get::<_, String>(0)?) {
+            *found.entry(v).or_default() += 1;
+        }
+    }
+    let mut found: Vec<_> = found.into_iter().collect();
+    found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    found.truncate(200);
+    found.sort_by_key(|x| x.0.to_lowercase());
+    Ok(found.into_iter().map(|(value, count)| serde_json::json!({"value": value, "count": count})).collect())
+}
+
+pub async fn facets(State(app): State<Shared>, user: User) -> Res<Json<serde_json::Value>> {
+    let c = app.db.lock().unwrap();
+    Ok(Json(serde_json::json!({
+        "families": counts(&c, &user, "s.family")?,
+        "categories": counts(&c, &user, "s.category")?,
+        "formats": counts(&c, &user, "s.ext")?,
+        "plugins": list_counts(&c, &user, "s.plugins")?,
+        "tags": list_counts(&c, &user, "s.tags")?,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct FolderQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// Navigation dans l'arborescence du dossier principal.
+pub async fn folders(State(app): State<Shared>, user: User, Query(q): Query<FolderQuery>) -> Res<Json<serde_json::Value>> {
+    let mut sql = Sql::visible(&user);
+    sql.add("s.root='lib'", []);
+    if !q.path.is_empty() {
+        sql.add("s.folder LIKE ? ESCAPE '\\'", [text(format!("{}/%", like(&q.path)))]);
+    }
+    let c = app.db.lock().unwrap();
+    // Par sous-dossier : total, samples, presets, pack et présence d'une couverture.
+    let mut children = std::collections::BTreeMap::<String, (i64, i64, i64, i64, bool)>::new();
+    let mut st = c.prepare(&format!(
+        "SELECT s.folder, COUNT(*), SUM(s.family='audio'), SUM(s.family='preset'), p.id, p.cover<>'' {FROM} WHERE {} GROUP BY s.folder, p.id",
+        sql.where_sql()
+    ))?;
+    let mut rows = st.query(params_from_iter(sql.params))?;
+    while let Some(r) = rows.next()? {
+        let folder: String = r.get(0)?;
+        let rest = if q.path.is_empty() {
+            folder.as_str()
+        } else {
+            folder.get(q.path.len() + 1..).unwrap_or("")
+        };
+        if let Some(name) = rest.split('/').next().filter(|n| !n.is_empty()) {
+            let child = children.entry(name.to_string()).or_default();
+            child.0 += r.get::<_, i64>(1)?;
+            child.1 += r.get::<_, i64>(2)?;
+            child.2 += r.get::<_, i64>(3)?;
+            child.3 = r.get(4)?;
+            child.4 = r.get(5)?;
+        }
+    }
+    let list: Vec<_> = children
+        .into_iter()
+        .map(|(name, (count, samples, presets, pack, cover))| {
+            let path = if q.path.is_empty() { name.clone() } else { format!("{}/{name}", q.path) };
+            // Au premier niveau, le dossier est un pack : il peut montrer sa couverture.
+            let cover = (q.path.is_empty() && cover).then_some(pack);
+            serde_json::json!({ "name": name, "path": path, "count": count, "samples": samples, "presets": presets, "cover": cover })
+        })
+        .collect();
+    Ok(Json(serde_json::json!(list)))
+}

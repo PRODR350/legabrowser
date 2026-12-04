@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "store_id": "io.github.prodr350.legabrowser-store",
+  "name": {
+    "en_US": "LegaBrowser",
+    "fr_FR": "LegaBrowser"
+  },
+  "description": {
+    "en_US": "Official LegaBrowser store.",
+    "fr_FR": "Boutique officielle de LegaBrowser."
+  },
+  "maintainer": "PRODR350",
+  "url": "https://github.com/PRODR350/legabrowser"
+}

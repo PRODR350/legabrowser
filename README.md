@@ -1,0 +1,163 @@
+# LegaBrowser
+
+Bibliothèque de samples, presets et projets auto-hébergée et partagée : serveur Rust (Docker) + application Windows pour glisser les fichiers dans FL Studio, avec son onglet dans le navigateur de FL.
+
+Anciennement LegaSplice : les noms `legasplice-*` (programmes, base) sont conservés pour que les installations existantes gardent leurs données.
+
+## Démarrer avec Docker
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Dans `.env`, `LIBRARY_PATH` désigne le dossier principal de samples (monté en lecture seule).
+
+```powershell
+docker compose up -d --build
+```
+
+Ouvrir http://localhost:8787. **Le premier compte créé est administrateur.** Pour partager avec d'autres, créer ce compte, puis mettre `LS_HOST=0.0.0.0` et relancer. Sur Internet, placer un proxy HTTPS devant et mettre `LS_SECURE_COOKIE=true`.
+
+### Sur un serveur ZimaOS / CasaOS
+
+L'image n'est publiée sur aucun registre : elle se construit sur le serveur (10 à 20 min la première fois sur un petit processeur).
+
+1. Sur le PC, préparer l'archive des sources (sans `target`, qui pèse plusieurs Go) :
+
+```powershell
+Compress-Archive -Force -DestinationPath legasplice-docker.zip -Path Cargo.toml, Cargo.lock, server, desktop, Dockerfile, docker-compose.yml, maj-docker.sh, .dockerignore, .env.example
+```
+
+2. La copier sur le serveur, par exemple dans `/DATA/AppData/legasplice-src` via le partage réseau de ZimaOS, puis s'y connecter en SSH (à activer dans les réglages de ZimaOS).
+
+3. Construire et démarrer, en indiquant le dossier de samples du serveur :
+
+```sh
+cd /DATA/AppData/legasplice-src && unzip -o legasplice-docker.zip
+LIBRARY_PATH=/DATA/Media/Samples sh maj-docker.sh
+```
+
+Pour mettre à jour ensuite (ou passer d'un conteneur « LegaSplice » à « LegaBrowser »), remplacer les sources puis lancer `sh maj-docker.sh` : le script reprend les réglages et les données du conteneur en place, les note dans `.env`, construit, puis remplace le conteneur.
+
+Si `docker compose` n'existe pas sur ce système (installation neuve) :
+
+```sh
+docker build -t legabrowser .
+docker run -d --name legabrowser --restart unless-stopped -p 8787:8787 -v /DATA/Media/Samples:/library:ro -v legabrowser-data:/data legabrowser
+```
+
+4. Ouvrir aussitôt `http://<ip-du-serveur>:8787` et créer le compte administrateur avant quelqu'un d'autre du réseau. Ensuite, pour fermer les inscriptions, relancer avec `LS_ALLOW_REGISTRATION=false`.
+
+Le dossier des samples est monté en lecture seule sous `/library` : dans **Réglages**, garder `/library` (un chemin Windows n'existe pas dans le conteneur). Dans l'application Windows, indiquer `http://<ip-du-serveur>:8787` comme adresse et, dans **Lier le dossier principal**, le même dossier vu par le partage réseau (ex. `\\zimaos\Media\Samples`) pour que FL Studio reçoive les fichiers d'origine.
+
+Suivre le démarrage : `docker logs -f legabrowser`.
+
+## Boutique communautaire ZimaOS / CasaOS
+
+Dans **App Store › Boutique communautaire › +**, ajouter l'une de ces adresses :
+
+- ZimaOS récent : `https://prodr350.github.io/legabrowser/store.json`
+- CasaOS, ou ZimaOS acceptant les archives : `https://github.com/PRODR350/legabrowser/archive/refs/heads/main.zip`
+
+L'image `ghcr.io/prodr350/legabrowser` est prête à l'emploi (amd64), rien n'est construit sur le serveur. À l'installation, associer `/library` au dossier de samples (`/DATA/Media/Samples` par défaut). Les mises à jour sont ensuite proposées par la boutique ; les données restent dans le volume `legabrowser-data`.
+
+### Passer d'une installation construite à la main à la boutique
+
+Chercher le volume utilisé par le conteneur en place :
+
+```sh
+docker inspect legabrowser --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}'
+```
+
+Retirer ce conteneur (le volume reste) :
+
+```sh
+docker rm -f legabrowser
+```
+
+Seulement si le nom trouvé n'est pas `legabrowser-data`, copier les données, en remplaçant `ANCIEN_VOLUME` :
+
+```sh
+docker run --rm -v ANCIEN_VOLUME:/from:ro -v legabrowser-data:/to debian:bookworm-slim cp -a /from/. /to/
+```
+
+Installer ensuite LegaBrowser depuis la boutique.
+
+### Publier une mise à jour
+
+```sh
+git tag v0.3.1 && git push origin v0.3.1
+```
+
+GitHub construit l'image, inscrit la version dans `Apps/LegaBrowser/docker-compose.yml` et republie la boutique. Faire `git pull` avant le commit suivant.
+
+## Démarrer sans Docker
+
+`.\lancer.ps1` démarre le serveur et l'application sur les packs d'usine de FL Studio 2026 (`-Samples D:\Samples` pour un autre dossier). Ou à la main :
+
+```powershell
+$env:LS_LIBRARY_DIR = "D:\Samples"; cargo run --release -p legasplice-server
+```
+
+## Application Windows (glisser-déposer)
+
+```powershell
+cargo build --release -p legasplice-desktop
+```
+
+L'exécutable est `target\release\legasplice-desktop.exe` ; l'adresse d'un autre serveur peut être passée en argument. La fenêtre n'a pas de barre système : réduire, agrandir et fermer sont dessinés dans l'interface, et le haut de la fenêtre sert à la déplacer.
+
+Installeur (Inno Setup 6), produit dans `target\installer\` :
+
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release --locked -p legasplice-desktop --target x86_64-pc-windows-msvc; Remove-Item Env:RUSTFLAGS
+```
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\legasplice.iss
+```
+
+Dans **Réglages** :
+- **Lier le dossier principal** : le même dossier que `LIBRARY_PATH`, vu depuis ce PC. FL Studio reçoit alors les fichiers d'origine.
+- **Dossier de sauvegarde** (par défaut `Documents\LegaBrowser`, ou `Documents\LegaSplice` s'il existe déjà) : reçoit les fichiers téléchargés. Ne pas les déplacer, les projets FL pointent dessus.
+
+## Onglet FL Studio
+
+L'installeur le propose ; il s'ajoute aussi depuis **Réglages** de l'application. Fermer FL Studio pendant l'installation, puis se connecter une fois dans l'application pour lancer la synchronisation.
+
+- L'onglet **LegaBrowser** du navigateur de FL range les imports partagés (samples par catégorie, presets par VST, MIDI, projets, archives), les favoris, les collections et le dossier principal lié.
+- La synchronisation tourne en arrière-plan toutes les 20 secondes et ne fait qu'ajouter : rien n'est supprimé ni remplacé sur le disque. FL peut demander un rafraîchissement du navigateur (Ctrl+R).
+- Envoyer depuis FL : menu **Tools › LegaBrowser - Envoyer un fichier**, ou enregistrer / exporter dans le dossier **À envoyer** de l'onglet (un sous-dossier = un pack). FL Studio ne permet pas de placer un bouton dans l'onglet lui-même.
+- Ajouter un dossier à l'onglet (partage réseau du serveur par exemple) : une ligne `Nom=chemin` dans `Onglet FL\Dossiers en plus.txt`.
+- L'icône de l'onglet est choisie parmi celles de FL Studio, qui n'accepte pas d'image.
+
+## Fonctions
+
+- Dossier principal navigable ; le premier niveau de sous-dossiers forme les packs. Le panneau de gauche bascule entre **Tout**, **Samples** et **Presets**.
+- Pochettes : la meilleure image trouvée dans le pack (JPG, PNG, WEBP, GIF, BMP ; « cover », « artwork » ou le nom du pack en priorité). Pour un pack existant, relancer l'analyse.
+- BPM, tonalité (code Camelot), type et catégorie lus dans les noms, sinon estimés à l'écoute. Les estimations peuvent se tromper : bouton ✎ pour corriger.
+- Recherche : nom, pack, tag, tonalité (et tonalités compatibles), BPM (avec ½ / ×2), type, catégorie, format, durée. Syntaxe : `key:Am bpm:120-130 pack:trap tag:dark cat:kick type:loop ext:wav user:bob -vocal "dark pad"`.
+- Favoris, collections (privées ou partagées), recherches enregistrées, export ZIP.
+- Import de fichiers, dossiers ou ZIP par glisser-déposer ; packs privés ou partagés.
+- Pré-écoute calée sur le tempo du projet.
+- Pré-écoute des MIDI avec un petit piano roll dans le lecteur : instrument choisi selon la catégorie, modifiable, ou remplacé par un one-shot de la bibliothèque.
+
+## Formats
+
+- **Samples** (écoute et analyse) : WAV, MP3, FLAC, OGG, AIFF, M4A.
+- **Presets et banques** : FXP, FXB, VSTPRESET, Serum / Serum 2, Vital, Massive, NI (NKI, NKSF…), SF2 / SFZ, Ableton (ADG, ADV), etc. Le VST est déduit de l'en-tête ou du dossier ; bouton ✎ pour le corriger.
+- **MIDI et partitions** : MIDI, FSC, MusicXML, MuseScore, Guitar Pro, Sibelius, Dorico, ABC (les PDF ne sont pas indexés).
+- **Projets** : FLP (tempo et plugins lus), ALS et autres DAW.
+- **Archives** : ZIP (contenu consultable), RAR et 7z. À l'import, un ZIP est décompressé sauf si « Partager les ZIP tels quels » est coché.
+
+La liste complète des extensions est dans `server/src/formats.rs`. Recherche par VST : `vst:serum`.
+
+## Données
+
+Base et packs importés sont dans le volume Docker `legabrowser-data`, ou dans l'ancien volume repris (`LS_VOLUME` dans `.env`) ; `.\data` sans Docker. `docker compose down -v` les efface.
+
+## Tests
+
+```powershell
+cargo test --workspace
+```

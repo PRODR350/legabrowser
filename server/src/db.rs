@@ -1,0 +1,85 @@
+use rusqlite::Connection;
+use std::path::Path;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pass_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS packs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '', genre TEXT NOT NULL DEFAULT '',
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL DEFAULT 'shared', created_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS packs_lib ON packs(name) WHERE source='lib';
+CREATE TABLE IF NOT EXISTS samples(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+  root TEXT NOT NULL, rel_path TEXT NOT NULL, folder TEXT NOT NULL,
+  filename TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+  size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+  duration REAL, sample_rate INTEGER, channels INTEGER, bit_depth INTEGER,
+  bpm REAL, bpm_src TEXT, key_note INTEGER, key_mode TEXT, key_src TEXT,
+  kind TEXT, kind_src TEXT, category TEXT NOT NULL DEFAULT 'autre', category_src TEXT,
+  tags TEXT NOT NULL DEFAULT '', tags_src TEXT, peaks BLOB,
+  status INTEGER NOT NULL DEFAULT 0, downloads INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
+  UNIQUE(root, rel_path));
+CREATE INDEX IF NOT EXISTS samples_pack ON samples(pack_id);
+CREATE INDEX IF NOT EXISTS samples_bpm ON samples(bpm);
+CREATE INDEX IF NOT EXISTS samples_key ON samples(key_note, key_mode);
+CREATE INDEX IF NOT EXISTS samples_status ON samples(status);
+CREATE TABLE IF NOT EXISTS favorites(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
+  PRIMARY KEY(user_id, sample_id));
+CREATE TABLE IF NOT EXISTS collections(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS collection_items(
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
+  added_at INTEGER NOT NULL, PRIMARY KEY(collection_id, sample_id));
+CREATE TABLE IF NOT EXISTS saved_searches(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, query TEXT NOT NULL, created_at INTEGER NOT NULL);
+";
+
+pub fn open(path: &Path) -> anyhow::Result<Connection> {
+    let c = Connection::open(path)?;
+    c.pragma_update(None, "journal_mode", "WAL")?;
+    c.pragma_update(None, "foreign_keys", true)?;
+    c.execute_batch(SCHEMA)?;
+    migrate(&c)?;
+    Ok(c)
+}
+
+/// Colonnes ajoutées après la première version : les bases existantes les reçoivent ici.
+fn migrate(c: &Connection) -> rusqlite::Result<()> {
+    for (table, column, definition) in [
+        ("samples", "family", "TEXT NOT NULL DEFAULT 'audio'"),
+        ("samples", "plugins", "TEXT NOT NULL DEFAULT ''"),
+        ("samples", "plugins_src", "TEXT"),
+        ("samples", "info", "TEXT NOT NULL DEFAULT ''"),
+        ("packs", "cover", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let present: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column],
+            |r| r.get(0),
+        )?;
+        if !present {
+            c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])?;
+        }
+    }
+    c.execute("CREATE INDEX IF NOT EXISTS samples_family ON samples(family)", [])?;
+    Ok(())
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

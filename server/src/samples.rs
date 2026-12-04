@@ -1,0 +1,242 @@
+//! Lecture, téléchargement, édition et favoris.
+
+use crate::auth::{random_token, User};
+use crate::db::now;
+use crate::error::{bad, forbidden, not_found, Res};
+use crate::{analyze, formats, meta, scan, search, Shared};
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderValue};
+use axum::response::Response;
+use axum::Json;
+use rusqlite::params;
+use serde::Deserialize;
+use std::path::PathBuf;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+const TICKET_SECONDS: i64 = 600;
+
+pub fn attachment(filename: &str) -> HeaderValue {
+    let encoded: String = filename
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{encoded}"))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
+pub async fn serve(path: PathBuf, req: Request) -> Res<Response> {
+    if !path.is_file() {
+        return Err(not_found());
+    }
+    match ServeFile::new(path).oneshot(req).await {
+        Ok(r) => Ok(r.map(Body::new)),
+        Err(e) => match e {},
+    }
+}
+
+fn locate(app: &Shared, user: &User, id: i64) -> Res<(PathBuf, search::Sample)> {
+    let s = search::one(&app.db.lock().unwrap(), user, id)?;
+    Ok((app.root_dir(&s.root).join(&s.rel_path), s))
+}
+
+#[derive(Deserialize)]
+pub struct AudioQuery {
+    #[serde(default)]
+    preview: Option<String>,
+}
+
+pub async fn audio(
+    State(app): State<Shared>,
+    user: User,
+    Path(id): Path<i64>,
+    Query(q): Query<AudioQuery>,
+    req: Request,
+) -> Res<Response> {
+    let (mut path, s) = locate(&app, &user, id)?;
+    // Seul l'audio s'affiche dans la page ; le reste ne sort qu'en téléchargement.
+    if s.family != "audio" {
+        return Err(not_found());
+    }
+    if q.preview.is_some() && analyze::needs_conversion(&path) {
+        let cache = app.cfg.data_dir.join("preview").join(format!("{id}-{}.wav", s.size));
+        if !cache.is_file() {
+            let tmp = cache.with_extension(format!("{}.part", &random_token()[..8]));
+            let (src, dst, done) = (path.clone(), tmp.clone(), cache.clone());
+            tokio::task::spawn_blocking(move || {
+                analyze::to_wav(&src, &dst)?;
+                std::fs::rename(&dst, &done)?;
+                anyhow::Ok(())
+            })
+            .await??;
+        }
+        path = cache;
+    }
+    serve(path, req).await
+}
+
+/// Liste le contenu d'une archive ZIP sans l'extraire.
+pub async fn contents(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<serde_json::Value>> {
+    let (path, s) = locate(&app, &user, id)?;
+    if s.ext != "zip" {
+        return Err(not_found());
+    }
+    let (entries, total) = tokio::task::spawn_blocking(move || formats::zip_entries(&path))
+        .await?
+        .map_err(|e| bad(format!("ZIP illisible : {e}")))?;
+    let entries: Vec<_> = entries.into_iter().map(|(name, size)| serde_json::json!({ "name": name, "size": size })).collect();
+    Ok(Json(serde_json::json!({ "total": total, "entries": entries })))
+}
+
+pub async fn notes(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<formats::Score>> {
+    let (path, s) = locate(&app, &user, id)?;
+    if s.family != "midi" {
+        return Err(not_found());
+    }
+    let score = tokio::task::spawn_blocking(move || formats::score(&path))
+        .await?
+        .map_err(|_| not_found())?;
+    score.map(Json).ok_or_else(|| bad("Aucune note MIDI lisible dans ce fichier"))
+}
+
+fn count_download(app: &Shared, id: i64) -> Res<()> {
+    app.db.lock().unwrap().execute("UPDATE samples SET downloads=downloads+1 WHERE id=?1", [id])?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct Download {
+    /// Copie automatique vers l'onglet FL : elle ne compte pas dans la popularité.
+    #[serde(default)]
+    sync: u8,
+}
+
+pub async fn download(
+    State(app): State<Shared>,
+    user: User,
+    Path(id): Path<i64>,
+    Query(d): Query<Download>,
+    req: Request,
+) -> Res<Response> {
+    let (path, s) = locate(&app, &user, id)?;
+    if d.sync == 0 {
+        count_download(&app, id)?;
+    }
+    let mut r = serve(path, req).await?;
+    r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&s.filename));
+    Ok(r)
+}
+
+/// Lien temporaire utilisé par l'application de bureau, qui n'a pas le cookie de session.
+pub async fn ticket(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<serde_json::Value>> {
+    let (_, s) = locate(&app, &user, id)?;
+    let token = random_token();
+    let mut t = app.tickets.lock().unwrap();
+    t.retain(|_, v| v.1 > now());
+    t.insert(token.clone(), (id, now() + TICKET_SECONDS, user));
+    Ok(Json(serde_json::json!({
+        "id": id, "ticket": token, "filename": s.filename, "root": s.root,
+        "rel_path": s.rel_path, "pack": s.pack, "size": s.size,
+    })))
+}
+
+pub async fn redeem(State(app): State<Shared>, Path(token): Path<String>, req: Request) -> Res<Response> {
+    let (id, user) = app
+        .tickets
+        .lock()
+        .unwrap()
+        .get(&token)
+        .filter(|v| v.1 > now())
+        .map(|v| (v.0, v.2.clone()))
+        .ok_or_else(not_found)?;
+    let (path, s) = locate(&app, &user, id)?;
+    count_download(&app, id)?;
+    let mut r = serve(path, req).await?;
+    r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&s.filename));
+    Ok(r)
+}
+
+#[derive(Deserialize)]
+pub struct Edit {
+    bpm: Option<String>,
+    key: Option<String>,
+    category: Option<String>,
+    kind: Option<String>,
+    tags: Option<Vec<String>>,
+    plugins: Option<Vec<String>>,
+}
+
+pub async fn edit(
+    State(app): State<Shared>,
+    user: User,
+    Path(id): Path<i64>,
+    Json(e): Json<Edit>,
+) -> Res<Json<search::Sample>> {
+    let c = app.db.lock().unwrap();
+    if !search::one(&c, &user, id)?.editable {
+        return Err(forbidden());
+    }
+    if let Some(v) = e.bpm {
+        let bpm = match v.trim() {
+            "" => None,
+            v => Some(
+                v.replace(',', ".")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|b| (20.0..=400.0).contains(b))
+                    .ok_or_else(|| bad("BPM invalide"))?,
+            ),
+        };
+        c.execute("UPDATE samples SET bpm=?2, bpm_src='user' WHERE id=?1", params![id, bpm])?;
+    }
+    if let Some(v) = e.key {
+        let key = match v.trim() {
+            "" => None,
+            v => Some(meta::parse_user_key(v).ok_or_else(|| bad("Tonalité invalide (ex : Am, F#, Bbmaj)"))?),
+        };
+        c.execute(
+            "UPDATE samples SET key_note=?2, key_mode=?3, key_src='user' WHERE id=?1",
+            params![id, key.map(|k| k.0), key.map(|k| if k.1 == Some(true) { "min" } else { "maj" })],
+        )?;
+    }
+    if let Some(v) = e.category.map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty()) {
+        c.execute("UPDATE samples SET category=?2, category_src='user' WHERE id=?1", params![id, v])?;
+    }
+    if let Some(v) = e.kind.filter(|v| v == "loop" || v == "oneshot") {
+        c.execute("UPDATE samples SET kind=?2, kind_src='user' WHERE id=?1", params![id, v])?;
+    }
+    if let Some(tags) = e.tags {
+        let tags: Vec<String> = tags
+            .iter()
+            .map(|t| t.trim().to_lowercase().replace(',', " "))
+            .filter(|t| !t.is_empty() && t.len() <= 60)
+            .take(30)
+            .collect();
+        let tags = if tags.is_empty() { String::new() } else { format!(",{},", tags.join(",")) };
+        c.execute("UPDATE samples SET tags=?2, tags_src='user' WHERE id=?1", params![id, tags])?;
+    }
+    if let Some(plugins) = e.plugins {
+        let plugins: Vec<&str> = plugins.iter().map(String::as_str).take(60).collect();
+        c.execute("UPDATE samples SET plugins=?2, plugins_src='user' WHERE id=?1", params![id, scan::plugin_list(&plugins)])?;
+    }
+    Ok(Json(search::one(&c, &user, id)?))
+}
+
+pub async fn favorite(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<()>> {
+    let c = app.db.lock().unwrap();
+    search::one(&c, &user, id)?;
+    c.execute("INSERT OR IGNORE INTO favorites(user_id,sample_id) VALUES(?1,?2)", params![user.id, id])?;
+    Ok(Json(()))
+}
+
+pub async fn unfavorite(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<()>> {
+    app.db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM favorites WHERE user_id=?1 AND sample_id=?2", params![user.id, id])?;
+    Ok(Json(()))
+}

@@ -1,0 +1,361 @@
+//! Indexation du dossier principal et analyse en arrière-plan.
+
+use crate::covers;
+use crate::{analyze, db::now, formats, meta, App};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+pub struct ScanState {
+    pub running: AtomicBool,
+    rerun: AtomicBool,
+    prune_all: AtomicBool,
+    pub done: AtomicUsize,
+    pub total: AtomicUsize,
+    gate: Mutex<()>,
+}
+
+pub struct Found {
+    pub rel: String,
+    pub size: i64,
+    pub mtime: i64,
+}
+
+/// `prune_all` : supprimer les entrées disparues même si le dossier est vide.
+pub fn request(app: &Arc<App>, prune_all: bool) {
+    let s = &app.scan;
+    let _g = s.gate.lock().unwrap();
+    if prune_all {
+        s.prune_all.store(true, SeqCst);
+    }
+    s.rerun.store(true, SeqCst);
+    if s.running.swap(true, SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        {
+            let _g = app.scan.gate.lock().unwrap();
+            if !app.scan.rerun.swap(false, SeqCst) {
+                app.scan.running.store(false, SeqCst);
+                break;
+            }
+        }
+        let prune = app.scan.prune_all.swap(false, SeqCst);
+        if let Err(e) = index_library(&app, prune) {
+            eprintln!("scan: {e:#}");
+        }
+        analyze_pending(&app);
+    });
+}
+
+/// Fichiers indexés, images candidates aux couvertures, et faux si un dossier n'a pas pu être lu.
+fn walk(dir: &Path) -> (Vec<Found>, Vec<(String, u64)>, bool) {
+    let mut out = Vec::new();
+    let mut images = Vec::new();
+    let mut complete = true;
+    let walker = walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
+        e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')
+            && e.file_name() != "__MACOSX"
+    });
+    for entry in walker {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let image = covers::is_image(entry.path());
+        if !image && !is_indexed(entry.path()) {
+            continue;
+        }
+        let Ok(md) = entry.metadata() else { continue };
+        let Ok(rel) = entry.path().strip_prefix(dir) else { continue };
+        if image {
+            images.push((rel.to_string_lossy().replace('\\', "/"), md.len()));
+            continue;
+        }
+        let mtime = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        out.push(Found {
+            rel: rel.to_string_lossy().replace('\\', "/"),
+            size: md.len() as i64,
+            mtime,
+        });
+    }
+    (out, images, complete)
+}
+
+pub fn is_indexed(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| formats::family(e).is_some())
+}
+
+/// Liste de plugins au format des tags : ",a,b,".
+pub fn plugin_list<S: AsRef<str>>(names: &[S]) -> String {
+    let names: Vec<String> = names
+        .iter()
+        .map(|n| n.as_ref().trim().replace(',', " "))
+        .filter(|n| !n.is_empty() && n.len() <= 80)
+        .collect();
+    if names.is_empty() { String::new() } else { format!(",{},", names.join(",")) }
+}
+
+fn lib_pack(c: &Connection, name: &str) -> rusqlite::Result<i64> {
+    if let Some(id) = c
+        .query_row("SELECT id FROM packs WHERE source='lib' AND name=?1", [name], |r| r.get(0))
+        .optional()?
+    {
+        return Ok(id);
+    }
+    c.execute(
+        "INSERT INTO packs(source,name,created_at) VALUES('lib',?1,?2)",
+        params![name, now()],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+/// Ajoute ou met à jour un fichier ; les champs corrigés à la main sont conservés.
+pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Result<()> {
+    let (folder, filename) = f.rel.rsplit_once('/').unwrap_or(("", &f.rel));
+    let (name, ext) = filename.rsplit_once('.').unwrap_or((filename, ""));
+    // Pour un pack importé, le premier niveau est son identifiant : on l'ignore.
+    let meta_path = if root == "up" {
+        f.rel.split_once('/').map(|x| x.1).unwrap_or(&f.rel)
+    } else {
+        &f.rel
+    };
+    let meta_path = if root == "up" { format!("pack/{meta_path}") } else { meta_path.to_string() };
+    let m = meta::parse(&meta_path);
+    let ext = ext.to_ascii_lowercase();
+    let family = formats::family(&ext).unwrap_or("audio");
+    let kind = m.kind.filter(|_| family == "audio");
+    let plugins = match family {
+        "preset" => plugin_list(formats::plugin_from_path(&meta_path, &ext).as_slice()),
+        _ => String::new(),
+    };
+    let tags = if m.tags.is_empty() { String::new() } else { format!(",{},", m.tags.join(",")) };
+    c.execute(
+        "INSERT INTO samples(pack_id,root,rel_path,folder,filename,name,ext,size,mtime,
+            bpm,bpm_src,key_note,key_mode,key_src,kind,kind_src,category,tags,added_at,family,plugins)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+         ON CONFLICT(root,rel_path) DO UPDATE SET size=?8, mtime=?9, status=0,
+            bpm=CASE WHEN bpm_src='user' THEN bpm ELSE ?10 END,
+            bpm_src=CASE WHEN bpm_src='user' THEN bpm_src ELSE ?11 END,
+            key_note=CASE WHEN key_src='user' THEN key_note ELSE ?12 END,
+            key_mode=CASE WHEN key_src='user' THEN key_mode ELSE ?13 END,
+            key_src=CASE WHEN key_src='user' THEN key_src ELSE ?14 END,
+            kind=CASE WHEN kind_src='user' THEN kind ELSE ?15 END,
+            kind_src=CASE WHEN kind_src='user' THEN kind_src ELSE ?16 END,
+            category=CASE WHEN category_src='user' THEN category ELSE ?17 END,
+            tags=CASE WHEN tags_src='user' THEN tags ELSE ?18 END,
+            family=?20, info='',
+            plugins=CASE WHEN plugins_src='user' THEN plugins ELSE ?21 END",
+        params![
+            pack,
+            root,
+            f.rel,
+            folder,
+            filename,
+            name,
+            ext,
+            f.size,
+            f.mtime,
+            m.bpm,
+            m.bpm.map(|_| "file"),
+            m.key.map(|k| k.0),
+            m.key.map(|k| if k.1 { "min" } else { "maj" }),
+            m.key.map(|_| "file"),
+            kind,
+            kind.map(|_| "file"),
+            m.category,
+            tags,
+            now(),
+            family,
+            plugins
+        ],
+    )?;
+    Ok(())
+}
+
+fn index_library(app: &App, prune_all: bool) -> anyhow::Result<()> {
+    let dir = app.library_dir();
+    if !dir.is_dir() {
+        eprintln!("scan: dossier principal introuvable : {}", dir.display());
+        return Ok(());
+    }
+    let (found, images, complete) = walk(&dir);
+    let mut c = app.db.lock().unwrap();
+    let mut known: HashMap<String, (i64, i64, i64)> = c
+        .prepare("SELECT rel_path,id,size,mtime FROM samples WHERE root='lib'")?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+        .collect::<Result<_, _>>()?;
+    let tx = c.transaction()?;
+    for f in &found {
+        if let Some((_, size, mtime)) = known.remove(&f.rel) {
+            if size == f.size && mtime == f.mtime {
+                continue;
+            }
+        }
+        let pack = f.rel.split_once('/').map(|x| x.0).unwrap_or("Divers");
+        let id = lib_pack(&tx, pack)?;
+        upsert(&tx, id, "lib", f)?;
+    }
+    // Un volume Docker non monté apparaît vide : ne rien effacer dans ce cas.
+    if prune_all || (complete && !found.is_empty()) {
+        for (id, _, _) in known.values() {
+            tx.execute("DELETE FROM samples WHERE id=?1", [id])?;
+        }
+        tx.execute(
+            "DELETE FROM packs WHERE source='lib' AND id NOT IN (SELECT pack_id FROM samples)",
+            [],
+        )?;
+    }
+    lib_covers(&tx, &images)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn lib_covers(c: &Connection, images: &[(String, u64)]) -> rusqlite::Result<()> {
+    let mut by_pack: HashMap<&str, Vec<(&str, u64)>> = HashMap::new();
+    for (rel, size) in images {
+        if let Some((pack, inside)) = rel.split_once('/') {
+            by_pack.entry(pack).or_default().push((inside, *size));
+        }
+    }
+    let packs: Vec<(i64, String)> = c
+        .prepare("SELECT id,name FROM packs WHERE source='lib'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, name) in packs {
+        let cover = by_pack.get(name.as_str()).and_then(|v| covers::best(v.iter().copied())).unwrap_or("");
+        c.execute("UPDATE packs SET cover=?1 WHERE id=?2 AND cover<>?1", params![cover, id])?;
+    }
+    Ok(())
+}
+
+fn analyze_pending(app: &App) {
+    let pending: Vec<(i64, String, String, String, String)> = {
+        let c = app.db.lock().unwrap();
+        let mut st = match c.prepare("SELECT id,root,rel_path,family,ext FROM samples WHERE status=0") {
+            Ok(s) => s,
+            Err(e) => return eprintln!("analyse: {e}"),
+        };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    };
+    app.scan.total.store(pending.len(), SeqCst);
+    app.scan.done.store(0, SeqCst);
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 8);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                while let Some((id, root, rel, family, ext)) = pending.get(next.fetch_add(1, SeqCst)) {
+                    let path: PathBuf = app.root_dir(root).join(rel);
+                    let done = if family == "audio" {
+                        analyze_one(app, *id, &path)
+                    } else {
+                        inspect_one(app, *id, &path, rel, ext)
+                    };
+                    if let Err(e) = done {
+                        eprintln!("analyse {rel}: {e:#}");
+                        let c = app.db.lock().unwrap();
+                        let _ = c.execute("UPDATE samples SET status=2 WHERE id=?1", [id]);
+                    }
+                    app.scan.done.fetch_add(1, SeqCst);
+                }
+            });
+        }
+    });
+}
+
+fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow::Result<()> {
+    let info = std::panic::catch_unwind(|| formats::inspect(path, rel, ext))
+        .map_err(|_| anyhow::anyhow!("lecture interrompue"))??;
+    // Le tempo écrit dans un projet fait foi ; ailleurs le nom du fichier prime.
+    let exact = ext == "flp";
+    app.db.lock().unwrap().execute(
+        "UPDATE samples SET status=1, duration=?2, info=?3,
+            plugins=CASE WHEN plugins_src='user' OR ?4='' THEN plugins ELSE ?4 END,
+            bpm_src=CASE WHEN ?5 IS NOT NULL AND (bpm IS NULL OR (?6 AND IFNULL(bpm_src,'')<>'user')) THEN 'file' ELSE bpm_src END,
+            bpm=CASE WHEN ?5 IS NOT NULL AND (bpm IS NULL OR (?6 AND IFNULL(bpm_src,'')<>'user')) THEN ?5 ELSE bpm END,
+            key_src=CASE WHEN key_note IS NULL AND ?7 IS NOT NULL THEN 'file' ELSE key_src END,
+            key_mode=CASE WHEN key_note IS NULL THEN ?8 ELSE key_mode END,
+            key_note=COALESCE(key_note,?7)
+         WHERE id=?1",
+        params![
+            id,
+            info.duration,
+            info.detail,
+            plugin_list(&info.plugins),
+            info.bpm,
+            exact,
+            info.key.map(|k| k.0),
+            info.key.map(|k| if k.1 { "min" } else { "maj" }),
+        ],
+    )?;
+    Ok(())
+}
+
+fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
+    let (bpm, key_note, kind, category): (Option<f64>, Option<i64>, Option<String>, String) =
+        app.db.lock().unwrap().query_row(
+            "SELECT bpm,key_note,kind,category FROM samples WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    // Un décodeur qui panique sur un fichier corrompu ne doit pas arrêter le scan.
+    let (d, new_bpm, new_key, new_kind) = std::panic::catch_unwind(|| {
+        let d = analyze::decode(path)?;
+        let duration = d.frames as f64 / f64::from(d.sample_rate);
+        let new_kind = kind.is_none().then(|| {
+            let long = duration >= 2.5
+                && !["cymbal", "fx", "ambience", "808"].contains(&category.as_str());
+            if long { "loop" } else { "oneshot" }
+        });
+        let is_loop = kind.as_deref().or(new_kind) == Some("loop");
+        let new_bpm = (bpm.is_none() && is_loop)
+            .then(|| analyze::detect_bpm(&d.mono, d.sample_rate))
+            .flatten();
+        let new_key = (key_note.is_none() && !meta::DRUM_CATEGORIES.contains(&category.as_str()))
+            .then(|| analyze::detect_key(&d.mono, d.sample_rate))
+            .flatten();
+        anyhow::Ok((d, new_bpm, new_key, new_kind))
+    })
+    .map_err(|_| anyhow::anyhow!("décodage interrompu"))??;
+
+    let c = app.db.lock().unwrap();
+    c.execute(
+        "UPDATE samples SET status=1, duration=?2, sample_rate=?3, channels=?4, bit_depth=?5, peaks=?6,
+            bpm=COALESCE(bpm,?7), bpm_src=CASE WHEN bpm IS NULL AND ?7 IS NOT NULL THEN 'audio' ELSE bpm_src END,
+            key_src=CASE WHEN key_note IS NULL AND ?8 IS NOT NULL THEN 'audio' ELSE key_src END,
+            key_mode=CASE WHEN key_note IS NULL THEN ?9 ELSE key_mode END,
+            key_note=COALESCE(key_note,?8),
+            kind_src=CASE WHEN kind IS NULL THEN 'audio' ELSE kind_src END,
+            kind=COALESCE(kind,?10)
+         WHERE id=?1",
+        params![
+            id,
+            d.frames as f64 / f64::from(d.sample_rate),
+            d.sample_rate,
+            d.channels,
+            d.bit_depth,
+            d.peaks,
+            new_bpm,
+            new_key.map(|k| k.0),
+            new_key.map(|k| if k.1 { "min" } else { "maj" }),
+            new_kind
+        ],
+    )?;
+    Ok(())
+}
