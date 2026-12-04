@@ -21,14 +21,30 @@
 </div>
 
 <div id="app" hidden>
+  <header id="topbar">
+    <div class="top-start">
+      <button type="button" id="brand" title="Accueil"><img class="logo" src="/logo.svg" alt=""><b>Lega<span>Browser</span></b></button>
+      <div class="trail">
+        <button type="button" id="back" title="Précédent (Alt + ←)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg></button>
+        <button type="button" id="forward" title="Suivant (Alt + →)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+      </div>
+    </div>
+    <div class="search" id="global-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Rechercher…   kick · key:Am · bpm:120-130" title='Syntaxe : key:Am  bpm:120-130  pack:trap  tag:dark  -vocal  "dark pad"' autocomplete="off"><kbd>Ctrl K</kbd></div>
+    <div class="top-end">
+      <span id="scan-status"></span>
+      <div class="who"><span id="who"></span><button class="mini" id="logout">Quitter</button></div>
+    </div>
+  </header>
+
   <aside>
-    <h1><img class="logo" src="/logo.svg" alt="">Lega<span>Browser</span></h1>
     <nav id="nav">
+      <button data-view="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg>Accueil</button>
       <button data-view="explore"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>Explorer</button>
-      <button data-view="favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>Favoris</button>
-      <button data-view="mine"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Mes imports</button>
       <button data-view="packs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>Packs</button>
       <button data-view="artists"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>Artistes</button>
+      <h2>Bibliothèque</h2>
+      <button data-view="favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>Favoris</button>
+      <button data-view="mine"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Mes imports</button>
       <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer</button>
       <button data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>Réglages</button>
     </nav>
@@ -43,58 +59,85 @@
     <div id="collections"></div>
     <h2>Recherches enregistrées</h2>
     <div id="searches"></div>
-    <div class="who"><span id="who"></span><button class="mini" id="logout">Quitter</button></div>
   </aside>
 
   <main>
-    <section id="view-search">
-      <div class="searchbar">
-        <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Rechercher…   kick · key:Am · bpm:120-130 · pack:trap" title='Syntaxe : key:Am  bpm:120-130  pack:trap  tag:dark  -vocal  "dark pad"'><kbd>Ctrl K</kbd></div>
-        <button id="toggle-filters" title="Afficher les filtres"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg><span>Filtres</span><i id="filter-count"></i></button>
-        <button id="save-search" title="Enregistrer la recherche"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg><span>Enregistrer</span></button>
-        <button id="reset" title="Effacer les filtres"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg><span>Effacer</span></button>
+    <section id="view-home" hidden>
+      <div class="page-head"><h2>Accueil</h2><p id="home-sub" class="dim"></p></div>
+      <div id="home-stats"></div>
+      <div class="home-head"><h3>Derniers packs</h3><button type="button" class="link" data-go="packs">Tous les packs ›</button></div>
+      <div id="home-packs"></div>
+      <div class="home-cols">
+        <div>
+          <div class="home-head"><h3>Derniers projets</h3><button type="button" class="link" data-go="artists">Par artiste ›</button></div>
+          <div id="home-projects"></div>
+        </div>
+        <div>
+          <div class="home-head"><h3>Activité récente</h3></div>
+          <ol id="home-feed"></ol>
+        </div>
       </div>
-      <div class="filters" hidden>
-        <fieldset><legend>Musique</legend>
+    </section>
+
+    <section id="view-search">
+      <div class="page-head">
+        <p class="path"><button type="button" class="crumb" id="crumb-root">Bibliothèque</button><span id="crumbs"></span></p>
+        <h2 id="view-title">Explorer</h2>
+      </div>
+      <div class="types" id="types" role="tablist" aria-label="Type de fichier">
+        <button data-family="" class="active">Tout<small></small></button>
+        <button data-family="audio">Samples<small></small></button>
+        <button data-family="preset">Presets &amp; banques<small></small></button>
+        <button data-family="midi">MIDI &amp; partitions<small></small></button>
+        <button data-family="project">Projets<small></small></button>
+        <button data-family="archive">Archives<small></small></button>
+      </div>
+      <input type="hidden" data-f="family">
+      <div class="filterbar">
+        <select data-f="genre"><option value="">Genre</option></select>
+        <select data-f="category"><option value="">Catégorie</option></select>
+        <details class="drop-filter" id="drop-key"><summary>Tonalité</summary><div class="menu">
           <select data-f="key"><option value="">Tonalité</option></select>
           <select data-f="mode"><option value="">Maj / Min</option><option value="maj">Majeur</option><option value="min">Mineur</option></select>
           <label title="Ajoute la relative et les quintes voisines (choisir Maj ou Min)"><input type="checkbox" data-f="compatible"> compatibles</label>
-          <input data-f="bpm_min" type="number" min="20" max="400" placeholder="BPM min">
-          <input data-f="bpm_max" type="number" min="20" max="400" placeholder="BPM max">
+        </div></details>
+        <details class="drop-filter" id="drop-bpm"><summary>BPM</summary><div class="menu">
+          <div class="pair"><input data-f="bpm_min" type="number" min="20" max="400" placeholder="BPM min"><input data-f="bpm_max" type="number" min="20" max="400" placeholder="BPM max"></div>
           <label><input type="checkbox" data-f="bpm_double"> ½ / ×2</label>
-          <select data-f="kind"><option value="">Loop / One-shot</option><option value="loop">Loops</option><option value="oneshot">One-shots</option></select>
+        </div></details>
+        <select data-f="kind"><option value="">Loop / One-shot</option><option value="loop">Loops</option><option value="oneshot">One-shots</option></select>
+        <select data-f="plugin"><option value="">VST / plugin</option></select>
+        <button type="button" id="toggle-filters" title="Plus de filtres"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Filtres<i id="filter-count"></i></button>
+        <span class="grow"></span>
+        <button type="button" id="save-search" title="Enregistrer la recherche"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg><span>Enregistrer</span></button>
+        <button type="button" id="reset" title="Effacer les filtres"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg><span>Effacer</span></button>
+      </div>
+      <div class="filters" hidden>
+        <fieldset><legend>Fichier</legend>
           <input data-f="dur_min" type="number" min="0" step="0.1" placeholder="Durée min">
           <input data-f="dur_max" type="number" min="0" step="0.1" placeholder="Durée max">
-        </fieldset>
-        <fieldset><legend>Classement</legend>
-          <select data-f="category"><option value="">Catégorie</option></select>
-          <select data-f="plugin"><option value="">VST / plugin</option></select>
           <select data-f="pack"><option value="">Pack</option></select>
           <select data-f="tag"><option value="">Tag</option></select>
           <select data-f="ext"><option value="">Format</option></select>
         </fieldset>
-        <fieldset><legend>Tri</legend>
-          <select data-f="sort">
+      </div>
+      <div id="tagbar"></div>
+      <div id="active-filters"></div>
+      <div class="list-top">
+        <div class="listbar">
+          <span id="count"></span>
+          <span class="grow"></span>
+          <button type="button" id="shuffle" title="Mélanger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg></button>
+          <select data-f="sort" title="Trier par">
             <option value="">Nom</option><option value="type">Type de fichier</option><option value="vst">VST / plugin</option>
             <option value="category">Catégorie</option><option value="pack">Pack</option><option value="key">Tonalité</option>
             <option value="bpm">BPM</option><option value="duration">Durée</option><option value="added">Date d'ajout</option>
             <option value="popular">Téléchargements</option><option value="random">Aléatoire</option>
           </select>
-          <select data-f="dir"><option value="">↑ croissant</option><option value="desc">↓ décroissant</option></select>
-        </fieldset>
+          <select data-f="dir" title="Sens du tri"><option value="">↑ croissant</option><option value="desc">↓ décroissant</option></select>
+        </div>
+        <div class="list-head"><input type="checkbox" id="pick-all" title="Tout sélectionner"><span></span><span></span><button data-sort="">Nom</button><button data-sort="type" class="h-wave">Aperçu</button><button data-sort="vst" class="h-vst">VST</button><button data-sort="duration" class="h-dur">Durée</button><button data-sort="key">Tonalité</button><button data-sort="bpm">BPM</button><span></span></div>
       </div>
-      <div class="types" id="types" role="tablist" aria-label="Type de fichier">
-        <button data-family="" class="active">Tout<small></small></button>
-        <button data-family="audio"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>Samples<small></small></button>
-        <button data-family="preset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16M12 4v16M18 4v16M3.5 15h5M9.5 8h5M15.5 13h5"/></svg>Presets &amp; banques<small></small></button>
-        <button data-family="midi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>MIDI &amp; partitions<small></small></button>
-        <button data-family="project"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h6M10 13h7M7 17h5"/></svg>Projets<small></small></button>
-        <button data-family="archive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v4H3z"/><path d="M5 8v12h14V8M10 12h4"/></svg>Archives<small></small></button>
-      </div>
-      <input type="hidden" data-f="family">
-      <div id="active-filters"></div>
-      <div class="summary"><h2 id="view-title">Explorer</h2><span id="crumbs"></span><span id="count"></span><span id="scan-status"></span></div>
-      <div class="list-head"><span></span><button data-sort="type" class="h-wave">Aperçu</button><button data-sort="">Nom</button><button data-sort="vst" class="h-vst">VST</button><button data-sort="category" class="h-cat">Catégorie</button><button data-sort="key">Tonalité</button><button data-sort="bpm">BPM</button><button data-sort="duration" class="h-dur">Durée</button><span class="h-tags">Tags</span><span></span></div>
       <div id="results"></div>
       <button id="more" hidden>Afficher plus</button>
     </section>
@@ -110,12 +153,10 @@
       <div class="artist-filters"><div class="types" id="artist-states" role="tablist" aria-label="État des projets"></div><span id="artist-count" class="dim"></span></div>
       <div id="artist-bulk" hidden>
         <b id="bulk-count"></b>
-        <input id="bulk-artist" list="artist-names" placeholder="Artiste…" maxlength="80" autocomplete="off">
-        <button type="button" id="bulk-assign" class="primary">Attribuer</button>
+        <select id="bulk-artist" aria-label="Attribuer à un artiste"></select>
         <select id="bulk-state" aria-label="Changer l’état"></select>
         <button type="button" id="bulk-clear">Désélectionner</button>
       </div>
-      <datalist id="artist-names"></datalist>
       <div id="artists"></div>
     </section>
 
@@ -123,11 +164,12 @@
       <h2>Importer un pack</h2>
       <form id="upload-form" class="panel">
         <input name="name" placeholder="Nom du pack" maxlength="100" required>
-        <input name="genre" placeholder="Genre" maxlength="60">
+        <input name="genre" placeholder="Genre (sinon repris des noms du pack et des dossiers)" maxlength="60">
         <textarea name="description" placeholder="Description" maxlength="2000"></textarea>
         <select name="visibility"><option value="shared">Partagé avec les utilisateurs</option><option value="private">Privé</option></select>
-        <label class="check"><input type="checkbox" name="keep_zip" value="1"> Partager les ZIP tels quels, sans les décompresser</label>
-        <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici des fichiers, des dossiers ou un ZIP</b><small>Samples · presets et banques VST · MIDI et partitions · projets FLP / ALS · ZIP, RAR, 7z · images de couverture</small></div>
+        <label class="check"><input type="checkbox" name="keep_zip" value="1"> Partager les ZIP et RAR tels quels, sans les décompresser</label>
+        <p class="dim">Un pack déjà présent n’est pas envoyé une seconde fois : seuls ses fichiers manquants sont ajoutés. Les ZIP et RAR sont décompressés, sauf un ZIP de projet FL (un seul .flp), qui reste entier.</p>
+        <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici des fichiers, des dossiers, des ZIP ou des RAR</b><small>Samples · presets et banques VST · MIDI et partitions · projets FLP / ALS · ZIP, RAR, 7z · images de couverture</small></div>
         <div class="row">
           <label class="button">Choisir des fichiers<input id="pick-files" type="file" multiple hidden></label>
           <label class="button">Choisir un dossier<input id="pick-folder" type="file" webkitdirectory hidden></label>
@@ -195,11 +237,11 @@
     <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> naviguer</span><span><kbd>↵</kbd> ouvrir</span><span class="brand">LegaBrowser</span></div>
   </div>
 </div>
-<svg class="grain" aria-hidden="true"><filter id="grain-f"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="3" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0"/></filter><rect width="100%" height="100%" filter="url(#grain-f)"/></svg>
 <div id="toast" hidden></div>
 <audio id="audio"></audio>
 <script src="/midi.js"></script>
 <script src="/app.js"></script>
 <script src="/artists.js"></script>
+<script src="/home.js"></script>
 </body>
 </html>

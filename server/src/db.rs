@@ -1,4 +1,5 @@
-use rusqlite::Connection;
+use crate::meta;
+use rusqlite::{params, Connection};
 use std::path::Path;
 
 const SCHEMA: &str = "
@@ -68,6 +69,8 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         ("samples", "info", "TEXT NOT NULL DEFAULT ''"),
         ("packs", "cover", "TEXT NOT NULL DEFAULT ''"),
         ("samples", "artist", "TEXT NOT NULL DEFAULT ''"),
+        ("samples", "added_by", "INTEGER"),
+        ("samples", "genre", "TEXT NOT NULL DEFAULT ''"),
     ] {
         let present: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -80,10 +83,33 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
                 // Les projets déjà indexés sont relus pour récupérer leur auteur.
                 c.execute("UPDATE samples SET status=0 WHERE family='project'", [])?;
             }
+            if column == "genre" && table == "samples" {
+                fill_genres(c, None)?;
+            }
         }
     }
     c.execute("CREATE INDEX IF NOT EXISTS samples_family ON samples(family)", [])?;
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < 1 {
+        // Les ZIP déjà indexés sont relus : ceux qui sont des projets FL zippés rejoignent les projets.
+        c.execute("UPDATE samples SET status=0 WHERE ext='zip'", [])?;
+        c.pragma_update(None, "user_version", 1)?;
+    }
     Ok(())
+}
+
+/// Déduit le genre des fichiers déjà indexés, d'un pack ou de tous.
+pub fn fill_genres(c: &Connection, pack: Option<i64>) -> rusqlite::Result<()> {
+    let files: Vec<(i64, String, String)> = c
+        .prepare("SELECT s.id,p.name,s.rel_path FROM samples s JOIN packs p ON p.id=s.pack_id WHERE ?1 IS NULL OR p.id=?1")?
+        .query_map([pack], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let tx = c.unchecked_transaction()?;
+    for (id, name, rel) in files {
+        let inner = rel.split_once('/').map_or(rel.as_str(), |x| x.1);
+        tx.execute("UPDATE samples SET genre=?2 WHERE id=?1", params![id, meta::genre(&name, inner)])?;
+    }
+    tx.commit()
 }
 
 pub fn now() -> i64 {

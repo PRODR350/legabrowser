@@ -2,15 +2,18 @@ mod analyze;
 mod auth;
 mod collections;
 mod db;
+mod dedup;
 mod error;
 mod covers;
 mod formats;
+mod home;
 mod meta;
 mod packs;
 mod projects;
 mod samples;
 mod scan;
 mod search;
+mod unpack;
 
 use crate::error::{bad, forbidden, Res};
 use axum::extract::{DefaultBodyLimit, State};
@@ -137,6 +140,7 @@ fn router(app: Shared) -> Router {
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/midi.js", asset!("midi.js", "text/javascript; charset=utf-8"))
         .route("/artists.js", asset!("artists.js", "text/javascript; charset=utf-8"))
+        .route("/home.js", asset!("home.js", "text/javascript; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/health", get(|| async { "ok" }))
@@ -160,7 +164,9 @@ fn router(app: Shared) -> Router {
         .route("/api/facets", get(search::facets))
         .route("/api/folders", get(search::folders))
         .route("/api/projects", get(projects::list).put(projects::update))
+        .route("/api/home", get(home::get))
         .route("/api/packs", get(packs::list).post(packs::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/packs/check", post(packs::check).layer(DefaultBodyLimit::max(16 << 20)))
         .route("/api/packs/{id}", patch(packs::edit).delete(packs::delete))
         .route("/api/packs/{id}/zip", get(packs::zip_pack))
         .route("/api/packs/{id}/cover", get(packs::cover))

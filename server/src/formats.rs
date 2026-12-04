@@ -71,6 +71,8 @@ pub struct Info {
     pub detail: String,
     /// Auteur inscrit dans un projet.
     pub artist: String,
+    /// Archive qui est en réalité un projet à ouvrir tel quel.
+    pub project: bool,
 }
 
 fn by_ext(ext: &str) -> Option<&'static str> {
@@ -558,13 +560,19 @@ fn archive(path: &Path) -> io::Result<Info> {
         }
     }
     // Projet zippé (« zipped loop package ») : reprendre son tempo et ses plugins.
-    if let Some(name) = names.iter().find(|n| extension(n) == "flp") {
+    let all: Vec<&str> = names.iter().map(String::as_str).collect();
+    let package = loop_package(&all);
+    info.project = package.is_some();
+    if let Some(name) = package.or_else(|| all.iter().copied().find(|n| extension(n) == "flp")) {
         if let Ok(entry) = zip.by_name(name) {
             let mut data = Vec::new();
             if entry.size() <= MAX_READ && entry.take(MAX_READ).read_to_end(&mut data).is_ok() {
                 let project = fl(&data, "flp");
                 info.bpm = project.bpm;
                 info.plugins.extend(project.plugins);
+                if info.project {
+                    info.artist = project.artist;
+                }
             }
         }
     }
@@ -572,8 +580,30 @@ fn archive(path: &Path) -> io::Result<Info> {
     let mut counts: Vec<_> = counts.into_iter().collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1));
     let main: Vec<String> = counts.iter().take(3).map(|(e, n)| format!("{n} {}", e.to_uppercase())).collect();
-    info.detail = [vec![format!("{} fichiers", names.len())], main].concat().join(" · ");
+    let head = info.project.then(|| "Projet FL zippé".to_string());
+    info.detail = [head.into_iter().chain([format!("{} fichiers", names.len())]).collect(), main].concat().join(" · ");
     Ok(info)
+}
+
+/// Projet FL zippé (« zipped loop package ») : un seul FLP au premier niveau de l'archive, sans
+/// compter les dossiers qui emballent tout. Il reste en ZIP, FL l'ouvre tel quel.
+pub fn loop_package<'a>(names: &[&'a str]) -> Option<&'a str> {
+    let files: Vec<(&'a str, Vec<&str>)> = names
+        .iter()
+        .filter(|n| !n.ends_with(['/', '\\']))
+        .map(|n| (*n, n.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>()))
+        .filter(|(_, p)| !p.is_empty() && !p.iter().any(|x| x.starts_with('.') || *x == "__MACOSX"))
+        .collect();
+    let mut depth = 0;
+    while let Some(first) = files.first().and_then(|(_, p)| p.get(depth)) {
+        if !files.iter().all(|(_, p)| p.len() > depth + 1 && p[depth] == *first) {
+            break;
+        }
+        depth += 1;
+    }
+    let mut projects = files.iter().filter(|(_, p)| p.len() == depth + 1 && extension(p[depth]) == "flp");
+    let found = projects.next()?.0;
+    projects.next().is_none().then_some(found)
 }
 
 /// Contenu d'un ZIP (nom, taille décompressée), sans rien extraire.

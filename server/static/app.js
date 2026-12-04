@@ -4,6 +4,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 const NOTES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const PAGE = 100;
 const native = Boolean(window.LS_DESKTOP && window.ipc);
+const SEARCHING = ['explore', 'favorites', 'mine'];
 
 let me = null;
 let view = 'explore';
@@ -111,7 +112,10 @@ function changed(delay = 200) {
   clearTimeout(debounce);
   debounce = setTimeout(guard(() => search()), delay);
 }
-$('#q').addEventListener('input', () => changed(300));
+$('#q').addEventListener('input', () => {
+  if (!SEARCHING.includes(view)) showView('explore');
+  changed(300);
+});
 for (const c of controls) c.addEventListener('input', () => {
   if (c.dataset.f === 'sort' && c.value === 'random') seed = 1 + Math.floor(Math.random() * 99999);
   changed(c.type === 'number' ? 400 : 0);
@@ -148,10 +152,32 @@ function filterBy(name, value) {
   c.value = value;
   c.dispatchEvent(new Event('input'));
 }
-// Filtres actifs : compteur sur le bouton, et pastilles retirables quand le panneau est replié.
+const genreList = (v) => v.split(',').map((g) => g.trim()).filter(Boolean);
+let facetTags = [];
+function renderTags() {
+  const chosen = $('select[data-f=tag]').value;
+  $('#tagbar').replaceChildren(...facetTags.map(({ value }) => h('button', {
+    type: 'button', className: value === chosen ? 'active' : '', onclick: () => filterBy('tag', value === chosen ? '' : value),
+  }, value)));
+}
+function setDrop(id, label, value) {
+  $(`${id} summary`).textContent = value || label;
+  $(id).classList.toggle('set', Boolean(value));
+}
+function syncDrops() {
+  const v = (name) => $(`[data-f=${name}]`).value;
+  setDrop('#drop-key', 'Tonalité', [v('key'), { maj: 'majeur', min: 'mineur' }[v('mode')]].filter(Boolean).join(' '));
+  const lo = v('bpm_min'), hi = v('bpm_max');
+  setDrop('#drop-bpm', 'BPM', (lo || hi) && `${lo && hi ? `${lo}–${hi}` : lo ? `≥ ${lo}` : `≤ ${hi}`} BPM`);
+}
+document.addEventListener('pointerdown', (e) => $$('.drop-filter[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
+$$('.drop-filter').forEach((d) => d.addEventListener('keydown', (e) => { if (e.key === 'Escape') { d.open = false; d.querySelector('summary').focus(); } }));
+// Filtres du panneau replié : compteur sur le bouton, et pastilles retirables.
 function syncFilterUi() {
   syncColumns();
-  const active = controls.filter((c) => !['sort', 'dir', 'family'].includes(c.dataset.f) && (c.type === 'checkbox' ? c.checked : c.value));
+  syncDrops();
+  renderTags();
+  const active = controls.filter((c) => filtersBox.contains(c) && (c.type === 'checkbox' ? c.checked : c.value));
   $('#filter-count').textContent = active.length || '';
   $('#active-filters').replaceChildren(...(filtersBox.hidden ? active.map((c) => h('button', {
     className: 'pill', title: 'Retirer ce filtre',
@@ -165,6 +191,7 @@ function showFilters(open) {
   syncFilterUi();
 }
 $('#toggle-filters').onclick = () => showFilters(filtersBox.hidden);
+$('#shuffle').onclick = () => { sortSelect.value = 'random'; syncColumns(); sortSelect.dispatchEvent(new Event('input')); };
 showFilters(localStorage.getItem('ls-filters') === '1');
 document.addEventListener('keydown', (e) => {
   if (!me || $('#dialog').open) return;
@@ -175,7 +202,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key !== '/' || e.target.closest('input,textarea,select')) return;
   e.preventDefault();
-  if (!['explore', 'favorites', 'mine'].includes(view)) showView('explore');
+  if (!SEARCHING.includes(view)) showView('explore');
   $('#q').focus();
   $('#q').select();
 });
@@ -192,7 +219,7 @@ function openPalette() {
 function closePalette() { $('#palette').hidden = true; }
 async function paletteResults(q) {
   const ql = q.trim().toLowerCase();
-  const pages = [['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['import', 'Importer'], ['settings', 'Réglages']]
+  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['import', 'Importer'], ['settings', 'Réglages']]
     .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
   const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
     run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
@@ -264,6 +291,7 @@ async function search(append = false) {
   let data;
   try { data = await api(`/api/samples?${params}`); } finally { if (no === requestNo) $('#results').classList.remove('loading'); }
   if (no !== requestNo) return;
+  if (SEARCHING.includes(view) && trail.list[trail.at]?.view === view) trail.list[trail.at].query = filters();
   total = data.total;
   if (!append) { items = []; selected.clear(); cursor = -1; $('#results').replaceChildren(); }
   const start = items.length;
@@ -275,6 +303,7 @@ async function search(append = false) {
   crumbs();
   markScope();
   syncFilterUi();
+  syncPickAll();
   $('#view-title').textContent = scope.collection ? collectionNames.get(scope.collection) || 'Collection'
     : scope.folder ? scope.folder.split('/').pop()
     : { favorites: 'Favoris', mine: 'Mes imports' }[view] || 'Explorer';
@@ -286,7 +315,6 @@ function crumbs() {
   el.replaceChildren();
   if (!scope.folder) return;
   const parts = scope.folder.split('/');
-  el.append(h('button', { className: 'crumb', onclick: () => openScope({}) }, 'Tout'));
   parts.forEach((p, i) => el.append(h('span', { className: 'sep' }, '›'),
     h('button', { className: 'crumb', onclick: () => openScope({ folder: parts.slice(0, i + 1).join('/') }) }, p)));
 }
@@ -301,17 +329,67 @@ function openScope(next) {
   showView(next.favorite ? 'favorites' : next.owner ? 'mine' : 'explore', true);
 }
 
+const openPack = (id) => { applyFilters({ pack: String(id) }); showView('explore', true); };
+$('#crumb-root').onclick = () => openScope({});
+
+/* ---------- précédent / suivant ---------- */
+const trail = { list: [], at: -1, replaying: false };
+function remember() {
+  const entry = { view, query: SEARCHING.includes(view) ? filters() : null };
+  if (JSON.stringify(entry) !== JSON.stringify(trail.list[trail.at])) {
+    trail.list.splice(trail.at + 1, Infinity, entry);
+    trail.at = trail.list.length - 1;
+  }
+}
+function syncTrail() {
+  $('#back').disabled = trail.at <= 0;
+  $('#forward').disabled = trail.at >= trail.list.length - 1;
+}
+function travel(d) {
+  const entry = trail.list[trail.at + d];
+  if (!entry) return;
+  trail.at += d;
+  trail.replaying = true;
+  if (entry.query) applyFilters(entry.query);
+  showView(entry.view, true);
+  trail.replaying = false;
+}
+$('#back').onclick = () => travel(-1);
+$('#forward').onclick = () => travel(1);
+$('#brand').onclick = () => showView('home');
+$$('[data-go]').forEach((b) => (b.onclick = () => showView(b.dataset.go)));
+document.addEventListener('keydown', (e) => {
+  if (!me || $('#dialog').open || !e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  e.preventDefault();
+  travel(e.key === 'ArrowLeft' ? -1 : 1);
+});
+document.addEventListener('mouseup', (e) => {
+  if (!me || (e.button !== 3 && e.button !== 4)) return;
+  e.preventDefault();
+  travel(e.button === 3 ? -1 : 1);
+});
+// Fenêtre de bureau : secours si la webview ignore app-region sur la barre du haut.
+$('#topbar').addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !$('#ls-win') || e.target.closest('button,input,.search,.who')) return;
+  e.preventDefault();
+  window.ipc.postMessage(JSON.stringify({ cmd: e.detail > 1 ? 'win:max' : 'win:drag' }));
+});
+
 function showView(name, keepScope) {
   view = name;
   if (name === 'favorites' && !keepScope) scope = { favorite: '1' };
   if (name === 'mine' && !keepScope) scope = { owner: 'me' };
   if (name === 'explore' && !keepScope) scope = {};
-  const searching = ['explore', 'favorites', 'mine'].includes(name);
+  const searching = SEARCHING.includes(name);
   $('#view-search').hidden = !searching;
-  for (const v of ['packs', 'artists', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
+  for (const v of ['home', 'packs', 'artists', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   markScope();
+  if (!trail.replaying) remember();
+  syncTrail();
   if (searching) guard(() => search())();
+  // Sans filtre dans l'adresse, un rechargement revient à l'accueil.
+  if (name === 'home') { history.replaceState(null, '', location.pathname); guard(loadHome)(); }
   if (name === 'packs') guard(loadPacks)();
   if (name === 'artists') guard(loadArtists)();
   if (name === 'settings') guard(loadSettings)();
@@ -391,6 +469,7 @@ const ICONS = {
   midi: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
   project: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h6M10 13h7M7 17h5"/>',
   archive: '<path d="M3 4h18v4H3z"/><path d="M5 8v12h14V8M10 12h4"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
 };
 const FAMILIES = { audio: 'Sample', preset: 'Preset', midi: 'MIDI / partition', project: 'Projet', archive: 'Archive' };
 function ic(name) {
@@ -404,31 +483,38 @@ const coverImage = (pack, className) => h('img', { className, src: `/api/packs/$
 
 function row(s, index) {
   const sound = s.family === 'audio', playable = sound || isScore(s);
-  const wave = sound ? h('canvas', { width: 260, height: 60 })
+  const wave = sound ? h('canvas', { width: 300, height: 64 })
     : h('div', { className: 'file', title: s.info },
       h('b', {}, `.${s.ext}`), h('span', {}, s.info || (s.status === 2 ? 'illisible' : FAMILIES[s.family])));
   if (sound) requestAnimationFrame(() => drawWave(wave, s.peaks));
+  const chip = (filter, value, label = value, kind = 'chip') => h('button', { type: 'button', className: kind, onclick: () => filterBy(filter, value) }, label);
   const star = h('button', { title: 'Favori (F)', className: s.favorite ? 'on' : '', onclick: guard(() => toggleFavorite(s)) }, ic('star'));
-  const el = h('div', { className: 'sample', draggable: true, title: s.rel_path, style: `--i:${Math.min(index % PAGE, 24)}` },
-    h('button', { className: `mini art${playable ? '' : ' doc'}${s.cover ? ' pic' : ''}`, style: `--hue:${artHue(s)}`, title: playable ? 'Écouter' : 'Détails', onclick: () => activate(index) },
-      s.cover && coverImage(s.pack_id), ic(playable ? 'play' : s.family)),
-    wave,
+  const el = h('div', { className: 'sample', draggable: true, title: s.rel_path },
+    h('input', { type: 'checkbox', className: 'pick', title: 'Sélectionner', onclick: (e) => select(index, e.shiftKey ? e : { ctrlKey: true }) }),
+    h('button', { type: 'button', className: 'art', style: `--hue:${hash(s.pack || s.name) % 360}`, title: `Ouvrir le pack ${s.pack}`, onclick: () => openPack(s.pack_id) },
+      (s.pack || s.name).slice(0, 1).toUpperCase(), s.cover && coverImage(s.pack_id)),
+    h('button', { type: 'button', className: 'go', title: playable ? 'Écouter' : 'Détails', onclick: () => (current === s ? togglePlay() : activate(index)) }, ic(playable ? 'play' : s.family)),
     h('div', { style: 'min-width:0' },
       h('div', { className: 'title' }, s.name),
-      h('div', { className: 'sub' }, [s.pack, s.owner && `par ${s.owner}`, s.ext.toUpperCase(), s.status === 2 && 'illisible'].filter(Boolean).join(' · '))),
+      h('div', { className: 'sub' },
+        h('button', { type: 'button', className: 'link', onclick: () => openPack(s.pack_id) }, s.pack),
+        s.owner && h('span', {}, `par ${s.owner}`),
+        genreList(s.genre).slice(0, 2).map((g) => chip('genre', g, g, 'chip genre')),
+        s.category && s.category !== 'autre' && chip('category', s.category),
+        s.kind && chip('kind', s.kind, s.kind === 'loop' ? 'loop' : 'one-shot'),
+        s.tags.slice(0, 3).map((t) => chip('tag', t)),
+        h('span', {}, s.ext.toUpperCase()),
+        s.status === 2 && h('span', {}, 'illisible'))),
+    wave,
     h('div', { className: 'vst' }, s.plugins.length
       ? [h('button', { className: 'tag', title: s.plugins.join('\n'), onclick: () => filterBy('plugin', s.plugins[0]) }, s.plugins[0]),
         s.plugins.length > 1 && h('small', { title: s.plugins.join('\n') }, `+${s.plugins.length - 1}`)]
       : h('span', { className: 'none' }, '—')),
-    h('div', { className: 'cat' }, s.category && s.category !== 'autre'
-      ? h('button', { className: 'tag', onclick: () => filterBy('category', s.category) }, s.category)
-      : h('span', { className: 'none' }, '—')),
+    h('div', { className: 'dur dim' }, sound || s.duration != null ? fmtDur(s.duration) : h('span', { className: 'none' }, '—')),
     h('div', { className: 'key' }, s.key
       ? h('span', { className: 'badge', style: `--hue:${hueOf(s.camelot)}` }, s.key, s.camelot && h('small', {}, s.camelot))
       : h('span', { className: 'none' }, '—')),
     h('div', { className: 'bpm' }, s.bpm ? fmtBpm(s.bpm) : h('span', { className: 'none' }, '—')),
-    h('div', { className: 'dur dim' }, sound || s.duration != null ? fmtDur(s.duration) : h('span', { className: 'none' }, '—')),
-    h('div', { className: 'chips' }, [s.kind, ...s.tags].filter(Boolean).slice(0, 2).map((t) => h('span', { className: 'chip' }, t))),
     h('div', { className: 'actions' },
       star,
       h('button', { title: 'Ajouter à une collection', onclick: guard(() => collectDialog(s)) }, ic('plus')),
@@ -443,8 +529,8 @@ function row(s, index) {
         : h('a', { title: 'Télécharger', href: `/api/samples/${s.id}/download`, download: s.filename }, ic('download'))));
   s.el = el;
   s.star = star;
-  el.addEventListener('click', (e) => { if (!e.target.closest('button,a')) select(index, e); });
-  el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a')) activate(index); });
+  el.addEventListener('click', (e) => { if (!e.target.closest('button,a,input')) select(index, e); });
+  el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a,input')) activate(index); });
   draggableFile(el, s, () => targets(s));
   return el;
 }
@@ -481,8 +567,25 @@ function select(index, e = {}) {
     selected = new Set([s.id]);
     cursor = index;
   }
-  items.forEach((x) => x.el.classList.toggle('selected', selected.has(x.id)));
+  markSelected();
 }
+function markSelected() {
+  for (const x of items) {
+    const on = selected.has(x.id);
+    x.el.classList.toggle('selected', on);
+    x.el.querySelector('.pick').checked = on;
+  }
+  syncPickAll();
+}
+function syncPickAll() {
+  const box = $('#pick-all');
+  box.checked = items.length > 0 && selected.size === items.length;
+  box.indeterminate = selected.size > 0 && selected.size < items.length;
+}
+$('#pick-all').onchange = (e) => {
+  selected = new Set(e.target.checked ? items.map((x) => x.id) : []);
+  markSelected();
+};
 
 async function toggleFavorite(s) {
   await api(`/api/samples/${s.id}/favorite`, s.favorite ? 'DELETE' : 'PUT');
@@ -679,7 +782,7 @@ const choice = (name, options, value) => {
 
 async function details(s) {
   const facts = [
-    ['Type', `${FAMILIES[s.family]} .${s.ext}`], ['Taille', fmtSize(s.size)], ['Pack', s.pack],
+    ['Type', `${FAMILIES[s.family]} .${s.ext}`], ['Taille', fmtSize(s.size)], ['Pack', s.pack], ['Genre', s.genre],
     ['Contenu', s.info], ['Tempo', s.bpm && `${fmtBpm(s.bpm)} BPM`], ['Tonalité', s.key],
     ['Durée', s.duration != null && fmtDur(s.duration)], ['Emplacement', s.rel_path],
   ].filter(([, v]) => v);
@@ -854,43 +957,41 @@ async function loadFacets() {
     b.querySelector('small').textContent = n;
     b.classList.toggle('void', !n);
   });
+  fill('genre', f.genres.map((x) => [x.value, `${x.value} (${x.count})`]));
   fill('category', f.categories.map((x) => [x.value, `${x.value} (${x.count})`]));
   fill('plugin', f.plugins.map((x) => [x.value, `${x.value} (${x.count})`]));
   fill('tag', f.tags.map((x) => [x.value, `${x.value} (${x.count})`]));
+  facetTags = [...f.tags].sort((a, b) => b.count - a.count).slice(0, 24);
+  renderTags();
   fill('ext', f.formats.map((x) => [x.value, `${x.value.toUpperCase()} (${x.count})`]));
   fill('pack', packs.map((p) => [String(p.id), `${p.name} (${p.count})`]));
 }
 
 /* ---------- packs ---------- */
-document.addEventListener('pointermove', (e) => {
-  const card = e.target.closest && e.target.closest('.card,.panel');
-  if (!card) return;
-  const r = card.getBoundingClientRect();
-  card.style.setProperty('--mx', `${e.clientX - r.left}px`);
-  card.style.setProperty('--my', `${e.clientY - r.top}px`);
-});
 const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} Go` : `${(n / 1e6).toFixed(1)} Mo`);
+const packCover = (p) => h('div', { className: p.cover ? 'cover pic' : 'cover', style: `--hue:${hash(p.name) % 360}` },
+  h('span', {}, p.name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()),
+  // La copie floutée remplit le cadre : la pochette reste entière devant.
+  p.cover && coverImage(p.id, 'back'),
+  p.cover && coverImage(p.id));
 async function loadPacks() {
   const packs = await api('/api/packs');
   $('#packs').replaceChildren(...packs.map((p) => h('div', { className: 'card' },
-    h('div', { className: p.cover ? 'cover pic' : 'cover', style: `--hue:${hash(p.name) % 360}` },
-      h('span', {}, p.name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()),
-      // La copie floutée remplit le cadre : la pochette reste entière devant.
-      p.cover && coverImage(p.id, 'back'),
-      p.cover && coverImage(p.id)),
+    packCover(p),
     h('h3', {}, p.name),
-    h('div', { className: 'dim' }, [p.genre, p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')),
-    h('div', {}, p.description),
+    h('div', { className: 'dim' }, [p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')),
+    p.genres.length > 0 && h('div', { className: 'genres' }, p.genres.map((g) => h('button', { type: 'button', className: 'chip genre', onclick: () => { applyFilters({ genre: g }); showView('explore', true); } }, g))),
+    h('div', { className: 'about' }, p.description),
     h('div', { className: 'dim' }, `${p.count} fichiers · ${fmtSize(p.size)}`),
     h('div', { className: 'row' },
-      h('button', { className: 'primary', onclick: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }, 'Ouvrir'),
+      h('button', { className: 'primary', onclick: () => openPack(p.id) }, 'Ouvrir'),
       h('a', { className: 'button', href: `/api/packs/${p.id}/zip`, download: '' }, 'ZIP'),
       p.editable && h('button', { className: 'icon', title: 'Modifier le pack', onclick: () => editPack(p) }, ic('edit')),
-      p.editable && p.source === 'up' && h('button', { onclick: guard(async () => {
+      p.editable && p.source === 'up' && h('button', { className: 'icon', title: 'Supprimer le pack', onclick: guard(async () => {
         if (!confirm(`Supprimer définitivement le pack « ${p.name} » et ses ${p.count} fichiers ?`)) return;
         await api(`/api/packs/${p.id}`, 'DELETE');
         await Promise.all([loadPacks(), loadFacets(), loadTree()]);
-      }) }, 'Supprimer')))));
+      }) }, ic('trash'))))));
   if (!packs.length) $('#packs').append(h('div', { className: 'empty' }, 'Aucun pack pour le moment.'));
 }
 function editPack(p) {
@@ -962,23 +1063,48 @@ drop.addEventListener('drop', guard(async (e) => {
   setPicked(entries.length ? out : plain);
 }));
 
-$('#upload-form').addEventListener('submit', (e) => {
+function sendPack(data) {
+  const xhr = new XMLHttpRequest(), bar = $('#progress');
+  bar.hidden = false;
+  xhr.upload.onprogress = (p) => p.lengthComputable && (bar.value = p.loaded / p.total);
+  return new Promise((done, failed) => {
+    xhr.onloadend = () => {
+      bar.hidden = true;
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch { /* réponse vide */ }
+      if (xhr.status === 200) done(body);
+      else failed(new Error(body.error || 'Échec de l’envoi'));
+    };
+    xhr.open('POST', '/api/packs');
+    xhr.send(data);
+  });
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
+function importSummary({ name, count, skipped, existing }) {
+  if (!existing) return `Pack publié : ${plural(count, 'fichier')}`;
+  const present = `${skipped} déjà présent${skipped > 1 ? 's' : ''}`;
+  return count ? `« ${name} » existait déjà : ${plural(count, 'fichier ajouté', 'fichiers ajoutés')}, ${present}`
+    : `« ${name} » existe déjà : rien à ajouter (${present})`;
+}
+
+$('#upload-form').addEventListener('submit', guard(async (e) => {
   e.preventDefault();
-  const form = e.target;
+  const form = e.target, button = form.querySelector('button.primary');
   if (!picked.length) return toast('Ajoute des fichiers');
   const data = new FormData(form);
-  for (const [file, path] of picked) data.append('files', file, path);
-  const xhr = new XMLHttpRequest(), bar = $('#progress'), button = form.querySelector('button.primary');
-  bar.hidden = false;
   button.disabled = true;
-  xhr.upload.onprogress = (p) => p.lengthComputable && (bar.value = p.loaded / p.total);
-  xhr.onloadend = guard(async () => {
-    bar.hidden = true;
-    button.disabled = false;
-    let body = {};
-    try { body = JSON.parse(xhr.responseText); } catch { /* réponse vide */ }
-    if (xhr.status !== 200) return toast(body.error || 'Échec de l’envoi');
-    toast(`Pack publié : ${body.count} fichiers`);
+  try {
+    // Seul ce qui manque au serveur est envoyé.
+    const { pack, send } = await api('/api/packs/check', 'POST',
+      { name: data.get('name'), visibility: data.get('visibility'), files: picked.map(([f, path]) => [path, f.size]) });
+    const list = pack ? send.map(([i, path]) => [picked[i][0], path]) : picked;
+    const skipped = picked.length - list.length;
+    if (pack) data.append('target', pack.id);
+    for (const [file, path] of list) data.append('files', file, path);
+    const body = list.length ? await sendPack(data) : { id: pack.id, name: pack.name, count: 0, skipped: 0, existing: true };
+    body.skipped += skipped;
+    toast(importSummary(body));
     form.reset();
     picked = [];
     $('#picked').textContent = '';
@@ -987,10 +1113,8 @@ $('#upload-form').addEventListener('submit', (e) => {
     await loadFacets();
     showView('explore', true);
     watchScan();
-  });
-  xhr.open('POST', '/api/packs');
-  xhr.send(data);
-});
+  } finally { button.disabled = false; }
+}));
 
 /* ---------- réglages et analyse ---------- */
 async function loadSettings() {
@@ -1035,6 +1159,7 @@ async function watchScan() {
     await Promise.all([loadTree(), loadFacets()]);
     if (worked && ['explore', 'favorites', 'mine'].includes(view) && !selected.size) await search();
     if (worked && view === 'artists' && !board.picked.size) await loadArtists();
+    if (worked && view === 'home') await loadHome();
   } catch (e) {
     toast(e.message);
   } finally { watching = false; }
@@ -1069,7 +1194,11 @@ async function start() {
   if (!location.hash && treeFamily) initial.family = treeFamily;
   await Promise.all([loadTree(), loadCollections(), loadSearches(), loadFacets()]);
   applyFilters(initial);
-  showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : 'explore', true);
+  trail.list = [];
+  trail.at = -1;
+  if (location.hash) showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : 'explore', true);
+  else showView('home');
   watchScan();
 }
-guard(start)();
+// L'accueil vient d'un script chargé après celui-ci.
+document.addEventListener('DOMContentLoaded', guard(start));

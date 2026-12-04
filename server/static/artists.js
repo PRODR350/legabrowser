@@ -2,7 +2,7 @@
 /* Artistes : les projets rangés par artiste, puis par état. Utilise les fonctions de `app.js`. */
 const STATES = [['wip', 'En cours'], ['done', 'Terminés'], ['paused', 'En pause · archivés'], ['todo', 'À classer']];
 const STATE_HINT = { manual: 'Choisi à la main', folder: 'Déduit du nom du dossier', '': 'Aucun dossier ne l’indique' };
-const board = { list: [], shown: [], state: '', picked: new Set(), open: new Map(), no: 0 };
+const board = { list: [], accounts: [], shown: [], state: '', picked: new Set(), open: new Map(), no: 0 };
 const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
 const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const SORTS = {
@@ -13,9 +13,11 @@ const SORTS = {
 
 async function loadArtists() {
   const no = ++board.no;
-  const { items: list } = await api('/api/projects');
+  const { items: list, artists } = await api('/api/projects');
   if (no !== board.no) return;
   board.list = list;
+  board.accounts = artists;
+  fillArtistChoices();
   renderArtists();
 }
 
@@ -24,17 +26,13 @@ async function classify(ids, change) {
   await loadArtists();
 }
 
-function artistGroups(list) {
-  const groups = new Map();
+// Un artiste est un compte du serveur ; les projets qu'aucun compte ne revendique restent à part.
+function artistGroups(list, accounts) {
+  const groups = new Map(accounts.map((name) => [name, { key: name, name, projects: [] }]));
   for (const p of list) {
-    const key = fold(p.artist);
-    if (!groups.has(key)) groups.set(key, { key, spellings: new Map(), projects: [] });
-    const g = groups.get(key);
-    g.projects.push(p);
-    // La graphie saisie à la main l'emporte, sinon la plus fréquente.
-    g.spellings.set(p.artist, (g.spellings.get(p.artist) || 0) + (p.artist_src === 'manual' ? 10000 : 1));
+    if (!groups.has(p.artist)) groups.set(p.artist, { key: p.artist, name: p.artist || 'Sans artiste', projects: [] });
+    groups.get(p.artist).projects.push(p);
   }
-  for (const g of groups.values()) g.name = [...g.spellings].sort((a, b) => b[1] - a[1])[0][0] || 'Sans artiste';
   return [...groups.values()].sort((a, b) => !a.key - !b.key || collator.compare(a.name, b.name));
 }
 
@@ -51,13 +49,13 @@ function renderArtists() {
     onclick: () => { board.state = value; renderArtists(); },
   }, label, h('small', {}, String(value ? found.filter((p) => p.state === value).length : found.length)))));
 
-  const groups = artistGroups(board.shown);
+  // Un filtre d'état ne montre que les comptes qui ont un projet dans cet état.
+  const groups = artistGroups(board.shown, board.state ? [] : board.accounts.filter((a) => !q || fold(a).includes(q)));
   const named = groups.filter((g) => g.key).length;
   $('#artist-count').textContent = `${named} artiste${named > 1 ? 's' : ''} · ${board.shown.length} projet${board.shown.length > 1 ? 's' : ''}`;
-  $('#artist-names').replaceChildren(...artistGroups(board.list).filter((g) => g.key).map((g) => new Option(g.name)));
   $('#artists').replaceChildren(...groups.map((g) => artistCard(g, Boolean(q) || groups.length <= 6)));
   if (!groups.length) {
-    $('#artists').append(h('div', { className: 'empty' }, board.list.length ? 'Aucun projet ne correspond.' : 'Aucun projet dans la bibliothèque.'));
+    $('#artists').append(h('div', { className: 'empty' }, 'Aucun projet ne correspond.'));
   }
   showPicked();
 }
@@ -67,6 +65,7 @@ function artistCard(g, openByDefault) {
   const body = h('div', { className: 'artist-body' });
   const fill = () => {
     if (body.childElementCount) return;
+    if (!g.projects.length) body.append(h('p', { className: 'dim no-project' }, 'Aucun projet attribué.'));
     for (const [state, label] of STATES) {
       const list = g.projects.filter((p) => p.state === state).sort(SORTS[$('#artist-sort').value]);
       if (!list.length) continue;
@@ -84,9 +83,8 @@ function artistCard(g, openByDefault) {
       h('span', { className: 'tally' }, STATES.map(([state, label]) => {
         const n = g.projects.filter((p) => p.state === state).length;
         const word = state === 'done' && n < 2 ? 'terminé' : label.split(' · ')[0].toLowerCase();
-        return n > 0 && h('span', { className: `pill s-${state}` }, `${n} ${word}`);
-      })),
-      g.key && h('button', { type: 'button', className: 'mini', title: 'Renommer l’artiste', onclick: (e) => { e.preventDefault(); renameArtist(g); } }, ic('edit'))),
+        return n > 0 && h('span', { className: `state-pill s-${state}` }, `${n} ${word}`);
+      }))),
     body);
   if (open) fill();
   return card;
@@ -138,13 +136,17 @@ function showPicked() {
   $('#bulk-count').textContent = `${n} projet${n > 1 ? 's' : ''}`;
 }
 
-const artistInput = (name, value) => input(name, value, { list: 'artist-names', maxLength: 80, placeholder: 'Vide : détection automatique', autocomplete: 'off' });
+const accountOptions = () => board.accounts.map((a) => [a, a]);
+function fillArtistChoices() {
+  $('#bulk-artist').replaceChildren(new Option('Attribuer à…', '-'), ...accountOptions().map(([v, l]) => new Option(l, v)), new Option('Automatique', ''));
+}
 
 function classifyDialog(p) {
   const artist = p.artist_src === 'manual' ? p.artist : '';
   const state = p.state_src === 'manual' ? p.state : '';
+  const auto = p.artist && !artist ? `Automatique (${p.artist})` : 'Automatique';
   dialog(p.name, [
-    field(p.artist && !artist ? `Artiste (détecté : ${p.artist})` : 'Artiste', artistInput('artist', artist)),
+    field('Artiste (compte du serveur)', choice('artist', [['', auto], ...accountOptions()], artist)),
     field('État', choice('state', [['', 'Automatique (selon le dossier)'], ...STATES], state)),
   ], async (d) => {
     const change = {};
@@ -154,27 +156,17 @@ function classifyDialog(p) {
   });
 }
 
-function renameArtist(g) {
-  // Tous ses projets, y compris ceux que le filtre masque.
-  const ids = board.list.filter((p) => fold(p.artist) === g.key).map((p) => p.id);
-  dialog(`Renommer « ${g.name} » (${ids.length} projet${ids.length > 1 ? 's' : ''})`, [field('Artiste', artistInput('artist', g.name))],
-    (d) => classify(ids, { artist: d.get('artist') }));
-}
-
 $('#bulk-state').append(new Option('Changer l’état…', '-'), ...STATES.map(([v, l]) => new Option(l, v)), new Option('Automatique', ''));
 $('#bulk-state').onchange = guard(async (e) => {
   const state = e.target.value;
   e.target.value = '-';
   if (state !== '-') await classify([...board.picked], { state });
 });
-const assignPicked = guard(async () => {
-  const artist = $('#bulk-artist').value.trim();
-  if (!artist) return toast('Écris le nom de l’artiste');
-  await classify([...board.picked], { artist });
-  $('#bulk-artist').value = '';
+$('#bulk-artist').onchange = guard(async (e) => {
+  const artist = e.target.value;
+  e.target.value = '-';
+  if (artist !== '-') await classify([...board.picked], { artist });
 });
-$('#bulk-assign').onclick = assignPicked;
-$('#bulk-artist').onkeydown = (e) => { if (e.key === 'Enter') assignPicked(); };
 $('#bulk-clear').onclick = () => { board.picked.clear(); showPicked(); };
 $('#artist-q').oninput = () => renderArtists();
 $('#artist-sort').onchange = () => renderArtists();

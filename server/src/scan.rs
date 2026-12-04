@@ -142,11 +142,13 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
         "preset" => plugin_list(formats::plugin_from_path(&meta_path, &ext).as_slice()),
         _ => String::new(),
     };
+    let pack_name: String = c.prepare_cached("SELECT name FROM packs WHERE id=?1")?.query_row([pack], |r| r.get(0))?;
+    let genre = meta::genre(&pack_name, f.rel.split_once('/').map_or(f.rel.as_str(), |x| x.1));
     let tags = if m.tags.is_empty() { String::new() } else { format!(",{},", m.tags.join(",")) };
     c.execute(
         "INSERT INTO samples(pack_id,root,rel_path,folder,filename,name,ext,size,mtime,
-            bpm,bpm_src,key_note,key_mode,key_src,kind,kind_src,category,tags,added_at,family,plugins)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+            bpm,bpm_src,key_note,key_mode,key_src,kind,kind_src,category,tags,added_at,family,plugins,genre)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
          ON CONFLICT(root,rel_path) DO UPDATE SET size=?8, mtime=?9, status=0,
             bpm=CASE WHEN bpm_src='user' THEN bpm ELSE ?10 END,
             bpm_src=CASE WHEN bpm_src='user' THEN bpm_src ELSE ?11 END,
@@ -157,7 +159,7 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
             kind_src=CASE WHEN kind_src='user' THEN kind_src ELSE ?16 END,
             category=CASE WHEN category_src='user' THEN category ELSE ?17 END,
             tags=CASE WHEN tags_src='user' THEN tags ELSE ?18 END,
-            family=?20, info='', artist='',
+            family=?20, genre=?22, info='', artist='',
             plugins=CASE WHEN plugins_src='user' THEN plugins ELSE ?21 END",
         params![
             pack,
@@ -180,7 +182,8 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
             tags,
             now(),
             family,
-            plugins
+            plugins,
+            genre
         ],
     )?;
     Ok(())
@@ -284,7 +287,7 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
     let info = std::panic::catch_unwind(|| formats::inspect(path, rel, ext))
         .map_err(|_| anyhow::anyhow!("lecture interrompue"))??;
     // Le tempo écrit dans un projet fait foi ; ailleurs le nom du fichier prime.
-    let exact = ext == "flp";
+    let exact = ext == "flp" || info.project;
     app.db.lock().unwrap().execute(
         "UPDATE samples SET status=1, duration=?2, info=?3,
             plugins=CASE WHEN plugins_src='user' OR ?4='' THEN plugins ELSE ?4 END,
@@ -293,7 +296,8 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
             key_src=CASE WHEN key_note IS NULL AND ?7 IS NOT NULL THEN 'file' ELSE key_src END,
             key_mode=CASE WHEN key_note IS NULL THEN ?8 ELSE key_mode END,
             key_note=COALESCE(key_note,?7),
-            artist=?9
+            artist=?9,
+            family=CASE WHEN ?10 THEN 'project' ELSE family END
          WHERE id=?1",
         params![
             id,
@@ -305,6 +309,7 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
             info.key.map(|k| k.0),
             info.key.map(|k| if k.1 { "min" } else { "maj" }),
             info.artist,
+            info.project,
         ],
     )?;
     Ok(())

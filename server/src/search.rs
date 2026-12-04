@@ -26,6 +26,7 @@ pub struct Filter {
     pub ext: String,
     pub family: String,
     pub plugin: String,
+    pub genre: String,
     /// "up" : les seuls fichiers importés par les utilisateurs.
     pub root: String,
     pub dur_min: String,
@@ -76,13 +77,19 @@ pub struct Sample {
     pub info: String,
     /// Le pack a une image de couverture.
     pub cover: bool,
+    /// Genre saisi pour le pack, sinon celui que citent ses noms.
+    pub genre: String,
 }
 
 const FROM: &str = "FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN users u ON u.id=p.owner_id";
 
 const COLUMNS: &str = "s.id,s.name,s.filename,p.id,p.name,u.username,s.root,s.rel_path,s.folder,s.ext,
     s.size,s.duration,s.sample_rate,s.channels,s.bit_depth,s.bpm,s.bpm_src,s.key_note,s.key_mode,
-    s.key_src,s.kind,s.category,s.tags,s.peaks,s.status,s.downloads,p.owner_id,s.family,s.plugins,s.info,p.cover<>''";
+    s.key_src,s.kind,s.category,s.tags,s.peaks,s.status,s.downloads,p.owner_id,s.family,s.plugins,s.info,p.cover<>'',
+    CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END";
+
+/// Genres d'un fichier séparés par de simples virgules ; plusieurs si on les a saisis ainsi.
+const GENRE: &str = "REPLACE(CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END,', ',',')";
 
 #[derive(Default)]
 pub struct Sql {
@@ -149,7 +156,7 @@ fn bpm_clause(sql: &mut Sql, min: f64, max: f64, double: bool) {
     sql.add(parts, values);
 }
 
-/// Mots libres, "expression exacte", -exclusion, et préfixes key: bpm: pack: tag: cat: type: ext: vst:
+/// Mots libres, "expression exacte", -exclusion, et préfixes key: bpm: pack: tag: genre: cat: type: ext: vst:
 fn free_text(sql: &mut Sql, q: &str) {
     let mut words = Vec::new();
     for (i, chunk) in q.split('"').enumerate() {
@@ -160,7 +167,8 @@ fn free_text(sql: &mut Sql, q: &str) {
         }
     }
     const ANY: &str = "s.rel_path LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR s.tags LIKE ? ESCAPE '\\'
-        OR s.category LIKE ? ESCAPE '\\' OR IFNULL(u.username,'') LIKE ? ESCAPE '\\' OR s.plugins LIKE ? ESCAPE '\\'";
+        OR s.category LIKE ? ESCAPE '\\' OR IFNULL(u.username,'') LIKE ? ESCAPE '\\' OR s.plugins LIKE ? ESCAPE '\\'
+        OR p.genre LIKE ? ESCAPE '\\' OR s.genre LIKE ? ESCAPE '\\'";
     for word in words.iter().filter(|w| !w.is_empty()) {
         let (negate, word) = match word.strip_prefix('-') {
             Some(w) if !w.is_empty() => (true, w),
@@ -183,6 +191,7 @@ fn free_text(sql: &mut Sql, q: &str) {
             Some((f, v)) if f == "pack" => part.add("p.name LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
             Some((f, v)) if f == "name" => part.add("s.name LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
             Some((f, v)) if f == "tag" => part.add("s.tags LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
+            Some((f, v)) if f == "genre" => part.add(format!("{GENRE} LIKE ? ESCAPE '\\'"), [text(format!("%{}%", like(v)))]),
             Some((f, v)) if f == "cat" => part.add("s.category=?", [text(v.to_lowercase())]),
             Some((f, v)) if f == "vst" => part.add("s.plugins LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
             Some((f, v)) if f == "type" => part.add("s.kind=?", [text(v.to_lowercase())]),
@@ -190,7 +199,7 @@ fn free_text(sql: &mut Sql, q: &str) {
             Some((f, v)) if f == "user" => part.add("u.username LIKE ? ESCAPE '\\'", [text(format!("%{}%", like(v)))]),
             _ => {
                 let pattern = format!("%{}%", like(word));
-                part.add(ANY, std::iter::repeat_n(text(pattern), 6));
+                part.add(ANY, std::iter::repeat_n(text(pattern), 8));
             }
         }
         let clause = part.where_sql();
@@ -238,6 +247,9 @@ pub fn build(user: &User, f: &Filter) -> Sql {
     }
     if !f.plugin.is_empty() {
         sql.add("s.plugins LIKE ? ESCAPE '\\'", [text(format!("%,{},%", like(&f.plugin)))]);
+    }
+    if !f.genre.is_empty() {
+        sql.add(format!("','||{GENRE}||',' LIKE ? ESCAPE '\\'"), [text(format!("%,{},%", like(&f.genre)))]);
     }
     if f.root == "up" {
         sql.add("s.root='up'", []);
@@ -313,7 +325,8 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         status: r.get(24)?,
         downloads: r.get(25)?,
         cover: r.get(30)?,
-        favorite: r.get(31)?,
+        genre: r.get(31)?,
+        favorite: r.get(32)?,
         editable: user.is_admin || owner_id == Some(user.id),
         family: r.get(27)?,
         plugins: list(&r.get::<_, String>(28)?),
@@ -417,6 +430,7 @@ pub async fn facets(State(app): State<Shared>, user: User) -> Res<Json<serde_jso
         "formats": counts(&c, &user, "s.ext")?,
         "plugins": list_counts(&c, &user, "s.plugins")?,
         "tags": list_counts(&c, &user, "s.tags")?,
+        "genres": list_counts(&c, &user, GENRE)?,
     })))
 }
 

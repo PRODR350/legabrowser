@@ -2,11 +2,13 @@
 
 use crate::auth::{random_token, User};
 use crate::covers;
-use crate::db::now;
+use crate::db::{self, now};
+use crate::dedup;
 use crate::error::{bad, forbidden, not_found, AppError, Res};
 use crate::samples::{attachment, serve};
 use crate::scan::{self, Found};
 use crate::search::Sql;
+use crate::unpack::{self, Unpacker};
 use crate::Shared;
 use axum::extract::{Multipart, Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -15,13 +17,13 @@ use axum::Json;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
 use tokio::io::AsyncWriteExt;
 
-const MAX_ENTRIES: usize = 20_000;
+pub const MAX_ENTRIES: usize = 20_000;
 
 /// Nom sûr pour Windows et Linux.
 fn clean_component(s: &str) -> Option<String> {
@@ -40,7 +42,7 @@ fn clean_component(s: &str) -> Option<String> {
     Some(if reserved { format!("_{s}") } else { s })
 }
 
-fn clean_path(raw: &str) -> Option<PathBuf> {
+pub fn clean_path(raw: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in raw.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".") {
         out.push(clean_component(part)?);
@@ -48,7 +50,7 @@ fn clean_path(raw: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-fn unique(path: PathBuf) -> PathBuf {
+pub fn unique(path: PathBuf) -> PathBuf {
     if !path.exists() {
         return path;
     }
@@ -58,27 +60,6 @@ fn unique(path: PathBuf) -> PathBuf {
         .map(|i| path.with_file_name(format!("{stem} ({i}){ext}")))
         .find(|p| !p.exists())
         .unwrap()
-}
-
-fn extract(zip: &FsPath, dest: &FsPath, mut budget: u64) -> anyhow::Result<()> {
-    let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
-    anyhow::ensure!(archive.len() <= MAX_ENTRIES, "archive trop grande");
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        if !entry.is_file() {
-            continue;
-        }
-        let Some(rel) = clean_path(entry.name()) else { continue };
-        if !scan::is_indexed(&rel) && !covers::is_image(&rel) {
-            continue;
-        }
-        let target = unique(dest.join(rel));
-        std::fs::create_dir_all(target.parent().unwrap())?;
-        let written = std::io::copy(&mut (&mut entry).take(budget + 1), &mut File::create(&target)?)?;
-        anyhow::ensure!(written <= budget, "archive trop volumineuse une fois décompressée");
-        budget -= written;
-    }
-    Ok(())
 }
 
 fn list_files(dir: &FsPath, prefix: &str) -> Vec<Found> {
@@ -96,6 +77,16 @@ fn list_files(dir: &FsPath, prefix: &str) -> Vec<Found> {
 pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_json::Value>>> {
     let sql = Sql::visible(&user);
     let c = app.db.lock().unwrap();
+    // Les trois genres les plus fréquents dans les noms de chaque pack.
+    let mut genres: HashMap<i64, Vec<String>> = HashMap::new();
+    let mut st = c.prepare("SELECT pack_id,genre FROM samples WHERE genre<>'' GROUP BY pack_id,genre ORDER BY COUNT(*) DESC")?;
+    let mut found = st.query([])?;
+    while let Some(r) = found.next()? {
+        let list = genres.entry(r.get(0)?).or_default();
+        if list.len() < 3 {
+            list.push(r.get(1)?);
+        }
+    }
     let rows = c
         .prepare(&format!(
             "SELECT p.id,p.name,p.description,p.genre,p.source,p.visibility,u.username,p.owner_id,
@@ -107,9 +98,15 @@ pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_j
         ))?
         .query_map(params_from_iter(sql.params), |r| {
             let owner: Option<i64> = r.get(7)?;
+            let typed: String = r.get(3)?;
+            let shown: Vec<String> = if typed.is_empty() {
+                genres.get(&r.get(0)?).cloned().unwrap_or_default()
+            } else {
+                typed.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
+            };
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
-                "description": r.get::<_, String>(2)?, "genre": r.get::<_, String>(3)?,
+                "description": r.get::<_, String>(2)?, "genre": typed, "genres": shown,
                 "source": r.get::<_, String>(4)?, "visibility": r.get::<_, String>(5)?,
                 "owner": r.get::<_, Option<String>>(6)?,
                 "count": r.get::<_, i64>(8)?, "size": r.get::<_, i64>(9)?,
@@ -127,16 +124,18 @@ struct Upload {
     description: String,
     genre: String,
     visibility: String,
-    /// Ajoute au pack du même nom s'il existe déjà (envois depuis FL).
-    append: bool,
+    /// Pack que la vérification préalable a reconnu.
+    target: Option<i64>,
 }
 
 async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> Res<Upload> {
-    let mut up = Upload { name: String::new(), description: String::new(), genre: String::new(), visibility: "shared".into(), append: false };
+    let mut up = Upload { name: String::new(), description: String::new(), genre: String::new(), visibility: "shared".into(), target: None };
     let limit = app.cfg.max_upload;
     let mut total = 0u64;
     let mut files = 0usize;
     let mut keep_zip = false;
+    let mut archives: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut loose = 0usize;
     let broken = |_| bad("Envoi interrompu ou invalide");
     while let Some(mut field) = multipart.next_field().await.map_err(broken)? {
         match field.name().unwrap_or("") {
@@ -150,10 +149,10 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
             }
             // Précède les fichiers dans le formulaire.
             "keep_zip" => keep_zip = field.text().await.map_err(broken)? == "1",
-            "append" => up.append = field.text().await.map_err(broken)? == "1",
+            "target" => up.target = field.text().await.map_err(broken)?.parse().ok(),
             "files" => {
                 let Some(rel) = field.file_name().and_then(clean_path) else { continue };
-                let is_zip = !keep_zip && rel.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+                let open = !keep_zip && unpack::is_archive(&rel);
                 if !scan::is_indexed(&rel) && !covers::is_image(&rel) {
                     continue;
                 }
@@ -161,10 +160,12 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
                 if files > MAX_ENTRIES {
                     return Err(bad("Trop de fichiers"));
                 }
-                let target = if is_zip {
-                    staging.join(format!("{}.upload", random_token()))
+                loose += usize::from(!open && !covers::is_image(&rel));
+                let target = if open {
+                    // Sous leur nom : les volumes d'un RAR se retrouvent entre eux.
+                    unique(staging.join("archives").join(&rel))
                 } else {
-                    unique(staging.join("files").join(rel))
+                    unique(staging.join("files").join(&rel))
                 };
                 tokio::fs::create_dir_all(target.parent().unwrap()).await?;
                 let mut out = tokio::fs::File::create(&target).await?;
@@ -177,12 +178,8 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
                 }
                 out.flush().await?;
                 drop(out);
-                if is_zip {
-                    let (zip, dest) = (target.clone(), staging.join("files"));
-                    tokio::task::spawn_blocking(move || extract(&zip, &dest, limit.saturating_mul(4)))
-                        .await?
-                        .map_err(|e| bad(format!("ZIP refusé : {e}")))?;
-                    tokio::fs::remove_file(&target).await?;
+                if open {
+                    archives.push((target, rel));
                 }
             }
             _ => {}
@@ -191,50 +188,87 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
     if up.name.is_empty() {
         return Err(bad("Donne un nom au pack"));
     }
+    if !archives.is_empty() {
+        let (work, pack) = (staging.to_path_buf(), up.name.clone());
+        tokio::task::spawn_blocking(move || {
+            let first: Vec<_> = archives.iter().filter(|a| !unpack::is_following_volume(&a.0)).collect();
+            let alone = first.len() == 1 && loose == 0;
+            let mut unpacker = Unpacker { budget: limit.saturating_mul(4), entries: 0, work: &work };
+            first.iter().try_for_each(|(source, rel)| unpacker.import(source, rel, &pack, alone, &work.join("files")))
+        })
+        .await?
+        .map_err(|e| bad(format!("Archive refusée : {e}")))?;
+    }
     Ok(up)
 }
 
-fn publish(app: &Shared, user: &User, up: Upload, staged: &FsPath) -> Res<(i64, usize)> {
+#[derive(serde::Serialize)]
+struct Published {
+    id: i64,
+    name: String,
+    /// Fichiers ajoutés.
+    count: usize,
+    /// Fichiers déjà présents, donc ignorés.
+    skipped: usize,
+    existing: bool,
+}
+
+/// Fichiers reçus, en chemins relatifs à `/`.
+fn staged_files(dir: &FsPath) -> Vec<(String, u64)> {
+    walkdir::WalkDir::new(dir)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let rel = e.path().strip_prefix(dir).ok()?.to_string_lossy().replace('\\', "/");
+            Some((rel, e.metadata().ok()?.len()))
+        })
+        .collect()
+}
+
+/// Ajoute à un pack importé les fichiers restés en attente ; renvoie le nombre de nouveautés indexées.
+fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: &[(&str, &str)], staged: &FsPath) -> Res<usize> {
+    let dest = app.root_dir("up").join(pack.id.to_string());
+    let images: Vec<(String, u64)> = staged_files(&dest).into_iter().filter(|f| covers::is_image(FsPath::new(&f.0))).collect();
+    let mut moves = Vec::new();
+    for (rel, size) in staged_files(staged) {
+        let source = staged.join(&rel);
+        // Les images suivent aussi : un pack peut recevoir sa couverture après coup.
+        if covers::is_image(&source) && images.iter().any(|(r, s)| *s == size && dedup::same_content(&source, &dest.join(r))) {
+            continue;
+        }
+        moves.push((source, dedup::place(&rel, upload, pack, pairs)));
+    }
     let mut c = app.db.lock().unwrap();
     let tx = c.transaction()?;
-    let existing: Option<i64> = if up.append {
-        tx.query_row(
-            "SELECT id FROM packs WHERE source='up' AND owner_id=?1 AND name=?2 ORDER BY id DESC",
-            params![user.id, up.name],
-            |r| r.get(0),
-        )
-        .optional()?
-    } else {
-        None
-    };
-    if let Some(id) = existing {
-        let dest = app.root_dir("up").join(id.to_string());
-        let mut count = 0;
-        // Les images suivent aussi : un pack peut recevoir sa couverture après coup.
-        for entry in walkdir::WalkDir::new(staged).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let relative = entry.path().strip_prefix(staged).map_err(|_| bad("Chemin refusé"))?;
-            let target = unique(dest.join(relative));
-            std::fs::create_dir_all(target.parent().unwrap())?;
-            std::fs::rename(entry.path(), &target)?;
-            if !scan::is_indexed(&target) {
-                continue;
-            }
-            let inside = target.strip_prefix(&dest).map_err(|_| bad("Chemin refusé"))?;
-            let inside = inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            let meta = std::fs::metadata(&target)?;
-            scan::upsert(&tx, id, "up", &Found { rel: format!("{id}/{inside}"), size: meta.len() as i64, mtime: now() })?;
-            count += 1;
+    let mut count = 0;
+    for (source, rel) in moves {
+        let target = unique(dest.join(clean_path(&rel).ok_or_else(|| bad("Chemin refusé"))?));
+        std::fs::create_dir_all(target.parent().unwrap())?;
+        std::fs::rename(&source, &target)?;
+        if !scan::is_indexed(&target) {
+            continue;
         }
-        tx.execute("UPDATE packs SET cover=?1 WHERE id=?2", params![covers::find(&dest), id])?;
-        tx.commit()?;
-        return Ok((id, count));
+        let inside = target.strip_prefix(&dest).map_err(|_| bad("Chemin refusé"))?;
+        let inside = inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let rel = format!("{}/{inside}", pack.id);
+        let size = std::fs::metadata(&target)?.len() as i64;
+        scan::upsert(&tx, pack.id, "up", &Found { rel: rel.clone(), size, mtime: now() })?;
+        tx.execute("UPDATE samples SET added_by=?1 WHERE root='up' AND rel_path=?2", params![user.id, rel])?;
+        count += 1;
     }
+    tx.execute("UPDATE packs SET cover=?1 WHERE id=?2", params![covers::find(&dest), pack.id])?;
+    tx.commit()?;
+    Ok(count)
+}
+
+fn create(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<(i64, usize)> {
     if list_files(staged, "x").is_empty() {
         return Err(bad("Aucun fichier reconnu"));
     }
+    let mut c = app.db.lock().unwrap();
+    let tx = c.transaction()?;
     tx.execute(
         "INSERT INTO packs(source,name,description,genre,owner_id,visibility,created_at) VALUES('up',?1,?2,?3,?4,?5,?6)",
         params![up.name, up.description, up.genre, user.id, up.visibility, now()],
@@ -254,17 +288,103 @@ fn publish(app: &Shared, user: &User, up: Upload, staged: &FsPath) -> Res<(i64, 
     Ok((id, files.len()))
 }
 
+/// Publie l'envoi : nouveau pack, ou seulement ce qui manque à un pack déjà présent.
+fn publish(app: &Shared, user: &User, up: Upload, staged: &FsPath) -> Res<Published> {
+    let all = staged_files(staged);
+    if all.is_empty() {
+        return Err(bad("Aucun fichier reconnu"));
+    }
+    let incoming: Vec<(String, u64)> = all.into_iter().filter(|f| scan::is_indexed(FsPath::new(&f.0))).collect();
+    let packs = dedup::load(&app.db.lock().unwrap(), user)?;
+    let found = dedup::find(&packs, user.id, &up.name, &incoming, up.target);
+    let matched = dedup::pair(&incoming, &found, |i, e| {
+        dedup::same_content(&staged.join(&incoming[i].0), &app.root_dir(&e.root).join(&e.rel))
+    });
+    let skipped = matched.iter().flatten().count();
+    for ((rel, _), _) in incoming.iter().zip(&matched).filter(|x| x.1.is_some()) {
+        std::fs::remove_file(staged.join(rel))?;
+    }
+    let existing = !found.is_empty();
+    if let Some(pack) = dedup::target(&found, user.id, up.visibility == "private") {
+        let pairs: Vec<(&str, &str)> = incoming
+            .iter()
+            .zip(&matched)
+            .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
+            .collect();
+        let count = complete(app, user, &up.name, pack, &pairs, staged)?;
+        return Ok(Published { id: pack.id, name: pack.name.clone(), count, skipped, existing });
+    }
+    if let Some(pack) = found.first().filter(|_| skipped == incoming.len()) {
+        return Ok(Published { id: pack.id, name: pack.name.clone(), count: 0, skipped, existing });
+    }
+    let (id, count) = create(app, user, &up, staged)?;
+    Ok(Published { id, name: up.name, count, skipped, existing })
+}
+
 pub async fn upload(State(app): State<Shared>, user: User, mut multipart: Multipart) -> Res<Json<serde_json::Value>> {
     let staging = app.cfg.data_dir.join("tmp").join(random_token());
     tokio::fs::create_dir_all(staging.join("files")).await?;
     let result = match receive(&app, &mut multipart, &staging).await {
-        Ok(up) => publish(&app, &user, up, &staging.join("files")),
+        Ok(up) => {
+            let (app, files) = (app.clone(), staging.join("files"));
+            tokio::task::spawn_blocking(move || publish(&app, &user, up, &files)).await.map_err(AppError::from).and_then(|r| r)
+        }
         Err(e) => Err(e),
     };
     let _ = tokio::fs::remove_dir_all(&staging).await;
-    let (id, count) = result?;
+    let published = result?;
     scan::request(&app, false);
-    Ok(Json(serde_json::json!({ "id": id, "count": count })))
+    Ok(Json(serde_json::json!(published)))
+}
+
+#[derive(Deserialize)]
+pub struct Probe {
+    name: String,
+    #[serde(default)]
+    visibility: String,
+    files: Vec<(String, u64)>,
+}
+
+/// Avant d'envoyer : le pack existe-t-il, et quels fichiers lui manquent ?
+pub async fn check(State(app): State<Shared>, user: User, Json(probe): Json<Probe>) -> Res<Json<serde_json::Value>> {
+    if probe.files.len() > MAX_ENTRIES {
+        return Err(bad("Trop de fichiers"));
+    }
+    let files: Vec<(usize, String, u64)> = probe
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (path, size))| {
+            let path = clean_path(path)?.to_string_lossy().replace('\\', "/");
+            Some((i, path, *size))
+        })
+        .collect();
+    let incoming: Vec<(String, u64)> = files.iter().filter(|f| scan::is_indexed(FsPath::new(&f.1))).map(|f| (f.1.clone(), f.2)).collect();
+    let packs = dedup::load(&app.db.lock().unwrap(), &user)?;
+    let found = dedup::find(&packs, user.id, probe.name.trim(), &incoming, None);
+    let Some(best) = found.first() else { return Ok(Json(serde_json::json!({ "pack": null }))) };
+    let matched = dedup::pair(&incoming, &found, |i, e| dedup::alike_path(&incoming[i].0, &e.inner));
+    let target = dedup::target(&found, user.id, probe.visibility == "private");
+    let pack = target.unwrap_or(best);
+    let pairs: Vec<(&str, &str)> = incoming
+        .iter()
+        .zip(&matched)
+        .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
+        .collect();
+    let mut matched = matched.iter();
+    // Les images partent toujours : seul leur contenu dit si le pack les a déjà.
+    let send: Vec<(usize, String)> = files
+        .iter()
+        .filter(|f| !scan::is_indexed(FsPath::new(&f.1)) || matched.next().is_some_and(Option::is_none))
+        .map(|f| {
+            let path = match target {
+                Some(t) => dedup::place(&f.1, probe.name.trim(), t, &pairs),
+                None => f.1.clone(),
+            };
+            (f.0, path)
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "pack": { "id": pack.id, "name": pack.name }, "send": send })))
 }
 
 fn editable(app: &Shared, user: &User, id: i64) -> Res<(String, String)> {
@@ -297,6 +417,7 @@ pub async fn edit(State(app): State<Shared>, user: User, Path(id): Path<i64>, Js
     // Le nom d'un pack de bibliothèque est celui de son dossier.
     if let Some(v) = e.name.filter(|v| source == "up" && !v.trim().is_empty()) {
         c.execute("UPDATE packs SET name=?2 WHERE id=?1", params![id, v.trim()])?;
+        db::fill_genres(&c, Some(id))?;
     }
     if let Some(v) = e.description {
         c.execute("UPDATE packs SET description=?2 WHERE id=?1", params![id, v])?;

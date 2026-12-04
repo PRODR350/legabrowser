@@ -1,0 +1,252 @@
+//! Décompression des ZIP et RAR importés : les packs sont ouverts proprement, les projets FL zippés restent entiers.
+
+use crate::auth::random_token;
+use crate::packs::{clean_path, unique, MAX_ENTRIES};
+use crate::{covers, formats, scan};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// Niveaux d'archives rangées dans d'autres archives qui sont ouvertes.
+const DEPTH: u32 = 2;
+
+/// Un nom réduit à ses lettres et chiffres, pour reconnaître le même sous deux écritures.
+pub fn bare(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Dossier qui ne fait que répéter le nom de l'archive ou du pack.
+fn redundant(folder: &str, names: &[&str]) -> bool {
+    let folder = bare(folder);
+    names.iter().map(|n| bare(n)).any(|n| {
+        !n.is_empty() && (folder == n || (folder.len().min(n.len()) >= 4 && (folder.starts_with(&n) || n.starts_with(&folder))))
+    })
+}
+
+fn has_ext(path: &Path, ext: &str) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Archive que le serveur sait ouvrir.
+pub fn is_archive(path: &Path) -> bool {
+    has_ext(path, "zip") || has_ext(path, "rar")
+}
+
+/// Suite d'un RAR en plusieurs volumes : elle se lit avec le premier, s'il est là.
+pub fn is_following_volume(path: &Path) -> bool {
+    if !has_ext(path, "rar") {
+        return false;
+    }
+    let archive = unrar::Archive::new(path);
+    let first = archive.first_part();
+    archive.is_multipart() && first != path && first.is_file()
+}
+
+/// Nom sans extension, ni numéro de volume.
+fn stem(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    match stem.rsplit_once(".part") {
+        Some((name, n)) if has_ext(path, "rar") && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => name.to_string(),
+        _ => stem,
+    }
+}
+
+/// FL n'ouvre comme projet que les ZIP.
+fn is_loop_package(path: &Path) -> anyhow::Result<bool> {
+    if !has_ext(path, "zip") {
+        return Ok(false);
+    }
+    let archive = zip::ZipArchive::new(File::open(path)?)?;
+    let names: Vec<&str> = archive.file_names().collect();
+    Ok(formats::loop_package(&names).is_some())
+}
+
+pub struct Unpacker<'a> {
+    /// Octets décompressés encore permis, tous ZIP confondus.
+    pub budget: u64,
+    pub entries: usize,
+    /// Dossier de travail, hors du pack.
+    pub work: &'a Path,
+}
+
+impl Unpacker<'_> {
+    /// Importe `source`, reçue sous le nom `rel`, dans `files`. `alone` : elle constitue tout le pack.
+    pub fn import(&mut self, source: &Path, rel: &Path, pack: &str, alone: bool, files: &Path) -> anyhow::Result<()> {
+        if is_loop_package(source)? {
+            let target = unique(files.join(rel));
+            std::fs::create_dir_all(target.parent().unwrap())?;
+            std::fs::rename(source, target)?;
+            return Ok(());
+        }
+        let stem = stem(rel);
+        let dest = if alone { files.to_path_buf() } else { files.join(rel.parent().unwrap_or(Path::new(""))).join(&stem) };
+        self.extract(source, &dest, &[&stem, pack], 0)?;
+        Ok(())
+    }
+
+    /// Décompresse ce qui est reconnu et dit combien de fichiers.
+    fn extract(&mut self, source: &Path, dest: &Path, names: &[&str], depth: u32) -> anyhow::Result<usize> {
+        let entries = entries(source)?;
+        let mut kept: HashMap<usize, Vec<PathBuf>> = HashMap::new();
+        for (i, name) in entries.iter().enumerate() {
+            let Some(rel) = name.as_deref().and_then(clean_path) else { continue };
+            if scan::is_indexed(&rel) || covers::is_image(&rel) {
+                kept.insert(i, rel.iter().map(PathBuf::from).collect());
+            }
+        }
+        let mut skip = 0;
+        while let Some(first) = kept.values().next().and_then(|k| k.get(skip)).cloned() {
+            if !redundant(&first.to_string_lossy(), names) || !kept.values().all(|k| k.len() > skip + 1 && k[skip] == first) {
+                break;
+            }
+            skip += 1;
+        }
+        let mut written = Vec::new();
+        if has_ext(source, "rar") {
+            let mut archive = unrar::Archive::new(source).open_for_processing()?;
+            let mut i = 0;
+            while let Some(header) = archive.read_header()? {
+                if header.entry().is_split_before() {
+                    archive = header.skip()?;
+                    continue;
+                }
+                archive = match kept.get(&i) {
+                    Some(parts) => {
+                        self.spend(header.entry().unpacked_size)?;
+                        let target = self.reserve(dest, &parts[skip..])?;
+                        let next = header.extract_to(&target)?;
+                        // Un lien symbolique pourrait désigner un fichier hors du pack.
+                        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
+                            written.push(target);
+                        } else {
+                            let _ = std::fs::remove_file(&target);
+                        }
+                        next
+                    }
+                    None => header.skip()?,
+                };
+                i += 1;
+            }
+        } else {
+            let mut archive = zip::ZipArchive::new(File::open(source)?)?;
+            for i in 0..entries.len() {
+                let Some(parts) = kept.get(&i) else { continue };
+                let mut entry = archive.by_index(i)?;
+                let target = self.reserve(dest, &parts[skip..])?;
+                let size = std::io::copy(&mut (&mut entry).take(self.budget + 1), &mut File::create(&target)?)?;
+                self.spend(size)?;
+                written.push(target);
+            }
+        }
+        if depth < DEPTH {
+            for inner in written.iter().filter(|p| is_archive(p) && !is_following_volume(p)) {
+                self.open_nested(inner, depth + 1);
+            }
+        }
+        Ok(written.len())
+    }
+
+    fn reserve(&mut self, dest: &Path, parts: &[PathBuf]) -> anyhow::Result<PathBuf> {
+        self.entries += 1;
+        anyhow::ensure!(self.entries <= MAX_ENTRIES, "trop de fichiers");
+        let target = unique(dest.join(parts.iter().collect::<PathBuf>()));
+        std::fs::create_dir_all(target.parent().unwrap())?;
+        Ok(target)
+    }
+
+    fn spend(&mut self, size: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(size <= self.budget, "archive trop volumineuse une fois décompressée");
+        self.budget -= size;
+        Ok(())
+    }
+
+    /// Une archive rangée dans un pack s'ouvre à côté d'elle-même ; au moindre doute elle reste telle quelle.
+    fn open_nested(&mut self, source: &Path, depth: u32) {
+        if is_loop_package(source).unwrap_or(true) {
+            return;
+        }
+        let stem = stem(source);
+        let temp = self.work.join(random_token());
+        if self.extract(source, &temp, &[&stem], depth).is_ok_and(|n| n > 0)
+            && std::fs::rename(&temp, unique(source.with_file_name(&stem))).is_ok()
+        {
+            let _ = std::fs::remove_file(source);
+        }
+    }
+}
+
+/// Noms des entrées dans l'ordre de l'archive ; rien pour un dossier.
+fn entries(source: &Path) -> anyhow::Result<Vec<Option<String>>> {
+    let mut out = Vec::new();
+    if has_ext(source, "rar") {
+        let mut archive = unrar::Archive::new(source).open_for_processing()?;
+        while let Some(header) = archive.read_header()? {
+            let entry = header.entry();
+            // La suite d'un fichier coupé entre deux volumes n'est pas une entrée de plus.
+            if entry.is_split_before() {
+                archive = header.skip()?;
+                continue;
+            }
+            out.push(entry.is_file().then(|| entry.filename.to_string_lossy().into_owned()));
+            anyhow::ensure!(out.len() <= MAX_ENTRIES, "archive trop grande");
+            archive = header.skip()?;
+        }
+    } else {
+        let mut archive = zip::ZipArchive::new(File::open(source)?)?;
+        anyhow::ensure!(archive.len() <= MAX_ENTRIES, "archive trop grande");
+        for i in 0..archive.len() {
+            let entry = archive.by_index_raw(i)?;
+            out.push(entry.is_file().then(|| entry.name().to_string()));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn zipped(path: &Path, files: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, data) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn packs_open_and_loop_packages_stay_zipped() {
+        let work = std::env::temp_dir().join(format!("ls-unpack-{}", random_token()));
+        let files = work.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let inner = work.join("inner.zip");
+        zipped(&inner, &[("Snares/s.wav", b"s")]);
+        let song = work.join("song.zip");
+        zipped(&song, &[("Song.flp", b"p"), ("kick.wav", b"k")]);
+        let pack = work.join("pack.zip");
+        zipped(
+            &pack,
+            &[
+                ("Neon Kit WAV/Kicks/k.wav", b"k"),
+                ("Neon Kit WAV/Demo/demo.flp", b"p"),
+                ("Neon Kit WAV/Snares.zip", &std::fs::read(&inner).unwrap()),
+                ("Neon Kit WAV/Beat.zip", &std::fs::read(&song).unwrap()),
+                ("__MACOSX/Neon Kit WAV/._k.wav", b"x"),
+            ],
+        );
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+        unpacker.import(&pack, Path::new("Neon_Kit.zip"), "Neon Kit", true, &files).unwrap();
+        for expected in ["Kicks/k.wav", "Demo/demo.flp", "Snares/s.wav", "Beat.zip"] {
+            assert!(files.join(expected).is_file(), "{expected}");
+        }
+        assert!(!files.join("Snares.zip").exists());
+
+        unpacker.import(&song, Path::new("My Song.zip"), "My Song", true, &files).unwrap();
+        assert!(files.join("My Song.zip").is_file());
+        assert!(!files.join("Song.flp").exists());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+}

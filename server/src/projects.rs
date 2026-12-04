@@ -3,7 +3,6 @@
 use crate::auth::User;
 use crate::db::now;
 use crate::error::{bad, Res};
-use crate::meta;
 use crate::search::{self, Sql};
 use crate::Shared;
 use axum::extract::State;
@@ -53,8 +52,8 @@ fn state_of(folder: &str) -> Option<&'static str> {
     }
 }
 
-/// État déduit des dossiers du projet, le plus proche du fichier l'emportant.
-fn folder_state(root: &str, pack: &str, rel: &str) -> Option<&'static str> {
+/// Dossiers qui mènent au fichier, du plus lointain au plus proche.
+fn folders<'a>(root: &str, pack: &'a str, rel: &'a str) -> Vec<&'a str> {
     let mut dirs: Vec<&str> = rel.split('/').collect();
     dirs.pop();
     // Pour un pack importé, le premier niveau est son identifiant : le nom du pack le remplace.
@@ -64,27 +63,40 @@ fn folder_state(root: &str, pack: &str, rel: &str) -> Option<&'static str> {
             None => dirs.push(pack),
         }
     }
-    dirs.into_iter().rev().find_map(state_of)
+    dirs
 }
 
-/// « Artiste - Titre » : le début du nom, s'il ressemble à un nom d'artiste.
-fn artist_in_name(name: &str) -> Option<&str> {
-    let artist = name.split_once(" - ")?.0.trim();
-    let lower = plain(artist);
-    let generic = ["template", "projet", "project", "remake", "flp", "fl studio", "untitled", "sans titre"];
-    // Une année ou un numéro d'ordre (« Kit 2024 », « Kick 008 ») désigne une série, pas un artiste.
-    let numbered = lower
-        .split_whitespace()
-        .any(|w| w.chars().all(|c| c.is_ascii_digit()) && (w.len() >= 4 || (w.len() > 1 && w.starts_with('0'))));
-    let plausible = (2..=40).contains(&artist.chars().count())
-        && !numbered
-        && lower.split_whitespace().count() <= 4
-        && artist.chars().any(char::is_alphabetic)
-        && !artist.starts_with(|c: char| c.is_ascii_digit() || c == '[' || c == '(')
-        && !generic.iter().any(|g| lower.contains(g))
-        && state_of(artist).is_none()
-        && meta::parse_user_key(artist).is_none();
-    plausible.then_some(artist)
+/// État déduit des dossiers du projet, le plus proche du fichier l'emportant.
+fn folder_state(root: &str, pack: &str, rel: &str) -> Option<&'static str> {
+    folders(root, pack, rel).into_iter().rev().find_map(state_of)
+}
+
+fn accounts(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    c.prepare("SELECT username FROM users ORDER BY username COLLATE NOCASE")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+/// Le compte que désigne ce nom, à la casse, aux accents et à la ponctuation près.
+fn account<'a>(accounts: &'a [String], name: &str) -> Option<&'a str> {
+    let key = |s: &str| plain(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    let wanted = key(name);
+    if wanted.is_empty() {
+        return None;
+    }
+    accounts.iter().find(|a| key(a) == wanted).map(String::as_str)
+}
+
+/// Seul un compte du serveur peut être l'artiste d'un projet : choix manuel, auteur écrit dans le
+/// fichier, « Pseudo - Titre », dossier à son nom, puis celui qui a envoyé le pack.
+fn artist_of(accounts: &[String], s: &search::Sample, manual: &str, file: &str) -> (String, &'static str) {
+    let found = account(accounts, manual)
+        .map(|a| (a, "manual"))
+        .or_else(|| account(accounts, file).map(|a| (a, "file")))
+        .or_else(|| s.name.split_once(" - ").and_then(|(a, _)| account(accounts, a)).map(|a| (a, "name")))
+        .or_else(|| folders(&s.root, &s.pack, &s.rel_path).into_iter().rev().find_map(|d| account(accounts, d)).map(|a| (a, "folder")))
+        .or_else(|| s.owner.as_deref().filter(|_| s.root == "up").and_then(|o| account(accounts, o)).map(|a| (a, "owner")));
+    found.map_or_else(|| (String::new(), ""), |(a, src)| (a.to_string(), src))
 }
 
 /// Un projet déplacé reçoit un nouvel identifiant : son classement manuel doit le suivre.
@@ -92,12 +104,12 @@ pub fn carry_over(c: &Connection, gone: i64) -> rusqlite::Result<()> {
     c.execute(
         "UPDATE OR IGNORE project_meta SET sample_id=(
             SELECT n.id FROM samples n JOIN samples o ON o.id=?1
-            WHERE n.id<>o.id AND n.status=0 AND n.root=o.root AND n.family='project'
+            WHERE n.id<>o.id AND n.status=0 AND n.root=o.root AND n.family IN ('project','archive')
               AND n.filename=o.filename AND n.size=o.size AND n.mtime=o.mtime
               AND n.id NOT IN (SELECT sample_id FROM project_meta) LIMIT 1)
          WHERE sample_id=?1 AND EXISTS(
             SELECT 1 FROM samples n JOIN samples o ON o.id=?1
-            WHERE n.id<>o.id AND n.status=0 AND n.root=o.root AND n.family='project'
+            WHERE n.id<>o.id AND n.status=0 AND n.root=o.root AND n.family IN ('project','archive')
               AND n.filename=o.filename AND n.size=o.size AND n.mtime=o.mtime
               AND n.id NOT IN (SELECT sample_id FROM project_meta))",
         [gone],
@@ -110,7 +122,7 @@ pub struct Project {
     #[serde(flatten)]
     sample: search::Sample,
     artist: String,
-    /// "manual", "file", "name", "owner", ou vide sans artiste.
+    /// "manual", "file", "name", "folder", "owner", ou vide sans artiste.
     artist_src: &'static str,
     state: String,
     /// "manual", "folder", ou vide quand rien ne l'indique.
@@ -129,21 +141,12 @@ fn all(c: &Connection, user: &User) -> rusqlite::Result<Vec<Project>> {
         )?
         .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?
         .collect::<Result<_, _>>()?;
+    let accounts = accounts(c)?;
     Ok(samples
         .into_iter()
         .map(|sample| {
             let (file, manual, chosen, mtime) = extra.remove(&sample.id).unwrap_or_default();
-            let (artist, artist_src) = if !manual.is_empty() {
-                (manual, "manual")
-            } else if !file.is_empty() {
-                (file, "file")
-            } else if let Some(a) = artist_in_name(&sample.name) {
-                (a.to_string(), "name")
-            } else if let Some(o) = sample.owner.clone().filter(|_| sample.root == "up") {
-                (o, "owner")
-            } else {
-                (String::new(), "")
-            };
+            let (artist, artist_src) = artist_of(&accounts, &sample, &manual, &file);
             let (state, state_src) = if !chosen.is_empty() {
                 (chosen, "manual")
             } else {
@@ -157,15 +160,26 @@ fn all(c: &Connection, user: &User) -> rusqlite::Result<Vec<Project>> {
         .collect())
 }
 
+/// Les projets demandés, dans cet ordre, et le nombre de projets en cours.
+pub fn recent(c: &Connection, user: &User, ids: &[i64]) -> rusqlite::Result<(Vec<Project>, usize)> {
+    let mut found = all(c, user)?;
+    let wip = found.iter().filter(|p| p.state == "wip").count();
+    let picked = ids
+        .iter()
+        .filter_map(|id| found.iter().position(|p| p.sample.id == *id).map(|i| found.swap_remove(i)))
+        .collect();
+    Ok((picked, wip))
+}
+
 pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Value>> {
     let c = app.db.lock().unwrap();
-    Ok(Json(json!({ "items": all(&c, &user)? })))
+    Ok(Json(json!({ "items": all(&c, &user)?, "artists": accounts(&c)? })))
 }
 
 #[derive(Deserialize)]
 pub struct Change {
     ids: Vec<i64>,
-    /// Vide : revenir à l'artiste détecté.
+    /// Pseudo d'un compte. Vide : revenir à l'artiste détecté.
     artist: Option<String>,
     /// Vide : revenir à l'état détecté.
     state: Option<String>,
@@ -179,8 +193,13 @@ pub async fn update(State(app): State<Shared>, user: User, Json(change): Json<Ch
     if change.state.as_deref().is_some_and(|s| !s.is_empty() && !STATES.contains(&s)) {
         return Err(bad("État inconnu"));
     }
-    let artist = change.artist.map(|a| a.trim().chars().take(80).collect::<String>());
     let mut c = app.db.lock().unwrap();
+    let artist = match change.artist.as_deref().map(str::trim) {
+        Some(a) if !a.is_empty() => {
+            Some(account(&accounts(&c)?, a).ok_or_else(|| bad("Cet artiste n'a pas de compte sur ce serveur"))?.to_string())
+        }
+        other => other.map(str::to_string),
+    };
     let tx = c.transaction()?;
     for id in &change.ids {
         if search::one(&tx, &user, *id)?.family != "project" {
@@ -214,14 +233,12 @@ mod tests {
     }
 
     #[test]
-    fn artists_from_names() {
-        assert_eq!(artist_in_name("Nova - Night Drive"), Some("Nova"));
-        assert_eq!(artist_in_name("140 - Night"), None);
-        assert_eq!(artist_in_name("OPS 2024 Euphoric Kick 008 - Shockwave"), None);
-        assert_eq!(artist_in_name("Blink 182 - Night"), Some("Blink 182"));
-        assert_eq!(artist_in_name("Free FLP - Night"), None);
-        assert_eq!(artist_in_name("Am - Night"), None);
-        assert_eq!(artist_in_name("Night-Drive"), None);
+    fn only_accounts_are_artists() {
+        let accounts = ["Élodie".to_string(), "DJ_Nova".to_string()];
+        assert_eq!(account(&accounts, "elodie"), Some("Élodie"));
+        assert_eq!(account(&accounts, " dj nova "), Some("DJ_Nova"));
+        assert_eq!(account(&accounts, "Nova"), None);
+        assert_eq!(account(&accounts, ""), None);
     }
 
     #[test]

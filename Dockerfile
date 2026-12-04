@@ -1,4 +1,6 @@
 FROM rust:1-slim-bookworm AS build
+# La lecture des RAR compile la bibliothèque UnRAR, écrite en C++.
+RUN apt-get update && apt-get install -y --no-install-recommends g++
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY server server

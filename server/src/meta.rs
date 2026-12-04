@@ -34,6 +34,81 @@ const CATEGORIES: &[(&str, &[&str])] = &[
 pub const DRUM_CATEGORIES: [&str; 8] =
     ["kick", "snare", "clap", "hat", "cymbal", "tom", "perc", "drums"];
 
+/// Genres reconnus dans les noms, les plus précis d'abord. `true` : mot trop courant pour un son ou
+/// un dossier, il ne compte que dans le nom du pack.
+const GENRES: &[(&str, bool, &[&str])] = &[
+    ("Afro House", false, &["afro house", "afrohouse"]),
+    ("Tech House", false, &["tech house", "techhouse"]),
+    ("Deep House", false, &["deep house", "deephouse"]),
+    ("Bass House", false, &["bass house", "basshouse"]),
+    ("Future House", false, &["future house"]),
+    ("Slap House", false, &["slap house", "slaphouse"]),
+    ("Progressive House", false, &["progressive house"]),
+    ("Melodic Techno", false, &["melodic techno"]),
+    ("Hard Techno", false, &["hard techno", "hardtechno"]),
+    ("Psytrance", false, &["psytrance", "psy trance"]),
+    ("Drum & Bass", false, &["drum and bass", "drum n bass", "drumnbass", "dnb", "d n b", "neurofunk"]),
+    ("Jungle", false, &["jungle"]),
+    ("Future Bass", false, &["future bass", "futurebass"]),
+    ("Dubstep", false, &["dubstep", "riddim"]),
+    ("UK Garage", false, &["uk garage", "ukg", "speed garage", "2step", "2 step"]),
+    ("Hardstyle", false, &["hardstyle"]),
+    ("Hardcore", false, &["hardcore", "frenchcore"]),
+    ("Phonk", false, &["phonk"]),
+    ("Drill", false, &["uk drill", "ny drill"]),
+    ("Drill", true, &["drill"]),
+    ("Cloud Rap", false, &["cloud rap"]),
+    ("Boom Bap", false, &["boom bap", "boombap"]),
+    ("Lo-Fi", false, &["lofi", "lo fi"]),
+    ("Trap", false, &["trap"]),
+    ("Hip-Hop", false, &["hip hop", "hiphop"]),
+    ("R&B", false, &["rnb", "r and b", "r n b"]),
+    ("Amapiano", false, &["amapiano"]),
+    ("Afrobeat", false, &["afrobeat", "afrobeats", "afro beat", "afro beats"]),
+    ("Dancehall", false, &["dancehall"]),
+    ("Reggaeton", false, &["reggaeton"]),
+    ("Moombahton", false, &["moombahton"]),
+    ("Reggae", false, &["reggae"]),
+    ("Baile Funk", false, &["baile funk", "brazilian funk"]),
+    ("Jersey Club", false, &["jersey club"]),
+    ("Synthwave", false, &["synthwave", "synth wave", "retrowave"]),
+    ("Vaporwave", false, &["vaporwave"]),
+    ("Hyperpop", false, &["hyperpop"]),
+    ("Techno", false, &["techno"]),
+    ("Trance", false, &["trance"]),
+    ("House", false, &["house"]),
+    ("EDM", false, &["edm", "big room", "bigroom"]),
+    ("Electro", false, &["electro"]),
+    ("Nu Disco", false, &["nu disco", "nudisco"]),
+    ("Disco", false, &["disco"]),
+    ("Funk", false, &["funk"]),
+    ("Soul", false, &["soul"]),
+    ("Jazz", false, &["jazz"]),
+    ("Blues", false, &["blues"]),
+    ("Latin", false, &["latin"]),
+    ("Downtempo", false, &["downtempo"]),
+    ("Chillout", false, &["chillout", "chill out"]),
+    ("Metal", false, &["heavy metal", "metalcore"]),
+    ("Rock", true, &["rock"]),
+    ("Pop", true, &["pop"]),
+    ("Cinematic", true, &["cinematic"]),
+    ("Ambient", true, &["ambient"]),
+];
+
+fn genre_in(name: &str, pack: bool) -> Option<&'static str> {
+    let words = format!(" {} ", lower_tokens(&name.replace('&', " and ")).join(" "));
+    GENRES
+        .iter()
+        .find(|(_, only_pack, patterns)| (pack || !only_pack) && patterns.iter().any(|p| words.contains(&format!(" {p} "))))
+        .map(|g| g.0)
+}
+
+/// Genre musical d'après les dossiers du fichier, du plus proche au plus lointain, puis le nom du
+/// pack ; vide si aucun nom n'en cite.
+pub fn genre(pack: &str, inner: &str) -> &'static str {
+    inner.rsplit('/').skip(1).find_map(|f| genre_in(f, false)).or_else(|| genre_in(pack, true)).unwrap_or("")
+}
+
 pub struct NameMeta {
     pub bpm: Option<f64>,
     pub key: Option<(u8, bool)>,
@@ -228,6 +303,18 @@ mod tests {
         let k = parse("Drums/Kicks/Kick 01.wav");
         assert_eq!((k.bpm, k.key, k.category), (None, None, "kick"));
         assert_eq!(parse("x/I am here.wav").key, None);
+    }
+
+    #[test]
+    fn genres() {
+        assert_eq!(genre("Afro House Essentials", "Drums/kick.wav"), "Afro House");
+        assert_eq!(genre("Vol 1", "Drum&Bass/Breaks/a.wav"), "Drum & Bass");
+        assert_eq!(genre("Techno Tools", "Lo-Fi/Keys/a.wav"), "Lo-Fi");
+        assert_eq!(genre("R&B Vocals", "a.wav"), "R&B");
+        // « Ambient » désigne le plus souvent un type de son quand c'est un dossier.
+        assert_eq!(genre("Kit", "Ambient/a.wav"), "");
+        assert_eq!(genre("Dark Ambient", "a.wav"), "Ambient");
+        assert_eq!(genre("Warehouse", "Trapdoor/house.wav"), "");
     }
 
     #[test]
