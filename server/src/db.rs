@@ -71,6 +71,7 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         ("samples", "plugins", "TEXT NOT NULL DEFAULT ''"),
         ("samples", "plugins_src", "TEXT"),
         ("samples", "info", "TEXT NOT NULL DEFAULT ''"),
+        ("packs", "vendor", "TEXT NOT NULL DEFAULT ''"),
         ("packs", "cover", "TEXT NOT NULL DEFAULT ''"),
         ("samples", "artist", "TEXT NOT NULL DEFAULT ''"),
         ("samples", "added_by", "INTEGER"),

@@ -81,7 +81,9 @@ impl Unpacker<'_> {
         }
         let stem = stem(rel);
         let dest = if alone { files.to_path_buf() } else { files.join(rel.parent().unwrap_or(Path::new(""))).join(&stem) };
-        self.extract(source, &dest, &[&stem, pack], 0)?;
+        // « Constructeur - Pack » : le dossier racine ne reprend souvent que le titre.
+        let title = pack.split_once(" - ").map_or(pack, |x| x.1);
+        self.extract(source, &dest, &[&stem, pack, title], 0)?;
         Ok(())
     }
 
@@ -247,6 +249,19 @@ mod tests {
         unpacker.import(&song, Path::new("My Song.zip"), "My Song", true, &files).unwrap();
         assert!(files.join("My Song.zip").is_file());
         assert!(!files.join("Song.flp").exists());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn root_folder_repeating_the_title_is_dropped() {
+        let work = std::env::temp_dir().join(format!("ls-unpack-{}", random_token()));
+        let files = work.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let pack = work.join("pack.zip");
+        zipped(&pack, &[("Neon Kit/Kicks/k.wav", b"k")]);
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+        unpacker.import(&pack, Path::new("vnd_77.zip"), "Maker - Neon Kit", true, &files).unwrap();
+        assert!(files.join("Kicks/k.wav").is_file());
         std::fs::remove_dir_all(work).unwrap();
     }
 }

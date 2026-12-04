@@ -34,7 +34,7 @@ function wantedLink(link) {
 
 function importWanted(name) {
   showView('import');
-  $('#upload-form').elements.namedItem('name').value = name;
+  nameNext(name);
 }
 
 function wantedRow(w) {

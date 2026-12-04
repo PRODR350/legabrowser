@@ -47,15 +47,20 @@
       <button data-view="recent"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>Récents</button>
       <button data-view="mine"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Mes imports</button>
       <button data-view="wanted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></svg>Packs voulus</button>
-      <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer</button>
+      <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer<small id="queue-badge" hidden></small></button>
       <button data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>Réglages</button>
     </nav>
-    <h2>Dossier principal</h2>
+    <h2>Packs</h2>
     <div class="seg"><button type="button" data-tree="">Tout</button><button type="button" data-tree="audio">Samples</button><button type="button" data-tree="preset">Presets</button></div>
+    <select id="pack-mode" aria-label="Rangement des packs">
+      <option value="genre">Par genre</option>
+      <option value="maker">Constructeur › Genre</option>
+      <option value="genre-maker">Genre › Constructeur</option>
+    </select>
     <div id="library">
+      <div id="pack-tree"></div>
+      <h2>Dossier principal</h2>
       <div id="tree"></div>
-      <h2 id="imported-title" hidden>Packs importés</h2>
-      <div id="imported"></div>
     </div>
     <h2>Collections <button class="mini" id="new-collection" title="Nouvelle collection">+</button></h2>
     <div id="collections"></div>
@@ -159,6 +164,7 @@
         <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="artist-q" type="search" placeholder="Rechercher un artiste, un projet, un pack…" autocomplete="off"></div>
         <select id="artist-sort" title="Ordre des projets"><option value="date">Plus récents</option><option value="name">Nom</option><option value="bpm">BPM</option></select>
       </div>
+      <div id="artist-people" aria-label="Artistes"></div>
       <div class="artist-filters"><div class="types" id="artist-states" role="tablist" aria-label="État des projets"></div><span id="artist-count" class="dim"></span></div>
       <div id="artist-bulk" hidden>
         <b id="bulk-count"></b>
@@ -180,23 +186,23 @@
     </section>
 
     <section id="view-import" hidden>
-      <h2>Importer un pack</h2>
-      <form id="upload-form" class="panel">
-        <input name="name" placeholder="Nom du pack" maxlength="100" required>
-        <input name="genre" placeholder="Genre (sinon repris des noms du pack et des dossiers)" maxlength="60">
-        <textarea name="description" placeholder="Description" maxlength="2000"></textarea>
-        <select name="visibility"><option value="shared">Partagé avec les utilisateurs</option><option value="private">Privé</option></select>
-        <label class="check"><input type="checkbox" name="keep_zip" value="1"> Partager les ZIP et RAR tels quels, sans les décompresser</label>
-        <p class="dim">Pour un pack déjà présent, les fichiers sont envoyés puis comparés par leur contenu : seuls les nouveaux sont ajoutés, sans écraser les originaux. Les ZIP et RAR sont décompressés, sauf un ZIP de projet FL (un seul .flp), qui reste entier.</p>
-        <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici des fichiers, des dossiers, des ZIP ou des RAR</b><small>Samples · presets et banques VST · MIDI et partitions · projets FLP / ALS · ZIP, RAR, 7z · images de couverture</small></div>
+      <h2>Importer</h2>
+      <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici tes ZIP, tes RAR ou tes dossiers</b><small>Autant que tu veux : un pack par archive ou par dossier, nommé tout seul. L’envoi démarre aussitôt et continue pendant que tu navigues.</small>
         <div class="row">
-          <label class="button">Choisir des fichiers<input id="pick-files" type="file" multiple hidden></label>
+          <label class="button primary">Choisir des fichiers<input id="pick-files" type="file" multiple hidden></label>
           <label class="button">Choisir un dossier<input id="pick-folder" type="file" webkitdirectory hidden></label>
-          <span id="picked"></span>
         </div>
-        <progress id="progress" max="1" value="0" hidden></progress>
-        <button type="submit" class="primary">Publier le pack</button>
-      </form>
+      </div>
+      <div id="next-name" class="row" hidden><span></span><button type="button" class="mini">Annuler</button></div>
+      <details id="import-options">
+        <summary>Options <small></small></summary>
+        <form id="upload-options" class="row">
+          <label>Visibilité <select name="visibility"><option value="shared">Partagé</option><option value="private">Privé</option></select></label>
+          <label class="check"><input type="checkbox" name="keep_zip" value="1"> Garder les ZIP et RAR sans les décompresser</label>
+        </form>
+      </details>
+      <div id="queue-head" class="row" hidden><b></b><button type="button" class="mini">Effacer les terminés</button></div>
+      <ol id="queue"></ol>
     </section>
 
     <section id="view-settings" hidden>

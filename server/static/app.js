@@ -11,7 +11,7 @@ let view = 'explore';
 let scope = {};            // folder / collection / favorite / owner : contexte choisi dans la barre latérale
 let items = [], total = 0;
 let selected = new Set(), cursor = -1, current = null;
-let seed = 1, requestNo = 0, picked = [];
+let seed = 1, requestNo = 0;
 const tickets = new Map();
 
 function h(tag, props, ...children) {
@@ -892,22 +892,55 @@ async function folderNodes(path) {
       children);
   });
 }
+// Niveaux de chaque rangement : la valeur d'un pack, et le nom du groupe de ceux qui n'en ont pas.
+const BY_GENRE = [(p) => p.genres[0], 'Sans genre'], BY_MAKER = [(p) => p.maker, 'Sans constructeur'];
+const PACK_MODES = { genre: [BY_GENRE], maker: [BY_MAKER, BY_GENRE], 'genre-maker': [BY_GENRE, BY_MAKER] };
+const packModeInput = $('#pack-mode');
+packModeInput.value = localStorage.getItem('pack-mode') || 'genre';
+if (!packModeInput.value) packModeInput.value = 'genre';
+packModeInput.onchange = guard(async () => {
+  localStorage.setItem('pack-mode', packModeInput.value);
+  await loadTree();
+});
+const openGroups = new Set(JSON.parse(localStorage.getItem('pack-open') || '[]'));
+const packItem = (p) => h('div', { className: 'item' },
+  thumb(p.cover && p.id),
+  h('button', { className: 'label', 'data-pack': String(p.id), title: p.name, onclick: () => openTreeItem({ pack: String(p.id) }) }, p.name),
+  h('small', { title: treeDetail(p) }, String(treeCount(p))));
+function packNodes(packs, levels, path) {
+  if (!levels.length) return packs.map(packItem);
+  const [[valueOf, none], ...rest] = levels;
+  const groups = new Map();
+  for (const p of packs) {
+    const value = valueOf(p) || '', id = value.toLowerCase();
+    if (!groups.has(id)) groups.set(id, { name: value || none, packs: [] });
+    groups.get(id).packs.push(p);
+  }
+  return [...groups].sort(([a, x], [b, y]) => !a - !b || x.name.localeCompare(y.name, 'fr')).map(([id, group]) => {
+    const key = `${path}/${id}`;
+    return h('details', {
+      className: 'group', open: openGroups.has(key),
+      ontoggle: (e) => {
+        openGroups[e.target.open ? 'add' : 'delete'](key);
+        localStorage.setItem('pack-open', JSON.stringify([...openGroups]));
+      },
+    },
+      h('summary', { title: group.name }, h('span', {}, group.name), h('small', {}, String(group.packs.length))),
+      h('div', { className: 'children' }, packNodes(group.packs, rest, key)));
+  });
+}
 async function loadTree() {
   $$('[data-tree]').forEach((b) => b.classList.toggle('active', b.dataset.tree === treeFamily));
   const [nodes, packs] = await Promise.all([folderNodes(''), api('/api/packs')]);
   $('#tree').replaceChildren(...(nodes.length ? nodes : [h('span', { className: 'dim' }, 'Vide')]));
-  const imported = packs.filter((p) => p.source === 'up' && treeCount(p));
-  $('#imported-title').hidden = !imported.length;
-  $('#imported').replaceChildren(...imported.map((p) => h('div', { className: 'item' },
-    thumb(p.cover && p.id),
-    h('button', { className: 'label', 'data-pack': String(p.id), title: p.name, onclick: () => openTreeItem({ pack: String(p.id) }) }, p.name),
-    h('small', { title: treeDetail(p) }, String(treeCount(p))))));
+  const shown = packNodes(packs.filter(treeCount), PACK_MODES[packModeInput.value], packModeInput.value);
+  $('#pack-tree').replaceChildren(...(shown.length ? shown : [h('span', { className: 'dim' }, 'Aucun pack')]));
   markScope();
 }
 function markScope() {
   const searching = SEARCHING.includes(view);
   $$('[data-folder]').forEach((b) => b.classList.toggle('active', searching && b.dataset.folder === scope.folder));
-  $$('#imported [data-pack]').forEach((b) => b.classList.toggle('active', searching && b.dataset.pack === $('[data-f=pack]').value));
+  $$('#pack-tree [data-pack]').forEach((b) => b.classList.toggle('active', searching && b.dataset.pack === $('[data-f=pack]').value));
   $$('[data-collection]').forEach((b) => b.classList.toggle('active', searching && b.dataset.collection === scope.collection));
 }
 
@@ -989,7 +1022,7 @@ async function loadPacks() {
   $('#packs').replaceChildren(...packs.map((p) => h('div', { className: 'card' },
     packCover(p),
     h('h3', {}, p.name),
-    h('div', { className: 'dim' }, [p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')),
+    h('div', { className: 'dim' }, [p.maker, p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')),
     p.genres.length > 0 && h('div', { className: 'genres' }, p.genres.map((g) => h('button', { type: 'button', className: 'chip genre', onclick: () => { applyFilters({ genre: g }); showView('explore', true); } }, g))),
     h('div', { className: 'about' }, p.description),
     h('div', { className: 'dim' }, `${p.count} fichiers · ${fmtSize(p.size)}`),
@@ -1004,15 +1037,16 @@ async function loadPacks() {
       }) }, ic('trash'))))));
   if (!packs.length) $('#packs').append(h('div', { className: 'empty' }, 'Aucun pack pour le moment.'));
 }
-function editPack(p) {
+function editPack(p, after) {
   dialog('Modifier le pack', [
     p.source === 'up' && field('Nom', input('name', p.name)),
+    field('Constructeur', input('vendor', p.vendor, { placeholder: p.maker })),
     field('Genre', input('genre', p.genre)),
     field('Description', h('textarea', { name: 'description', value: p.description })),
     field('Visibilité', choice('visibility', [['shared', 'Partagé'], ['private', 'Privé']], p.visibility)),
   ].filter(Boolean), async (d) => {
     await api(`/api/packs/${p.id}`, 'PATCH', Object.fromEntries(d));
-    await Promise.all([loadPacks(), loadFacets(), loadTree()]);
+    await Promise.all([loadPacks(), loadFacets(), loadTree(), after?.()]);
   });
 }
 
@@ -1029,57 +1063,242 @@ const IMPORTABLE = new RegExp(`\\.(${[
   // Couvertures de pack.
   'jpe?g|png|webp|gif|bmp',
 ].join('|')})$`, 'i');
-function setPicked(list) {
-  picked = list.filter(([, path]) => IMPORTABLE.test(path));
-  $('#picked').textContent = picked.length ? `${picked.length} fichier(s) prêt(s)` : 'Aucun fichier reconnu';
-  const name = $('#upload-form').elements.namedItem('name');
-  if (!name.value && picked.length) {
-    const first = picked[0][1];
-    name.value = first.includes('/') ? first.split('/')[0] : first.replace(/\.[^.]+$/, '');
-  }
-}
-const fromInput = (e) => setPicked([...e.target.files].map((f) => [f, f.webkitRelativePath || f.name]));
-$('#pick-files').onchange = fromInput;
-$('#pick-folder').onchange = fromInput;
+const ARCHIVE = /\.(zip|rar|7z)$/i;
+const IMAGE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+// Notes jointes aux téléchargements : elles ne font pas d'un dossier d'archives un pack à lui seul.
+const NOTICE = /\.(txt|nfo|url|pdf|diz|sfv)$/i;
+const JUNK = /(^|\/)(\.|__MACOSX(\/|$))|(^|\/)(thumbs\.db|desktop\.ini)$/i;
+const SENDING = 2;
+const queue = { items: [], running: 0, next: '' };
 
-async function walkEntry(entry, prefix, out) {
-  if (entry.isFile) {
-    out.push([await new Promise((ok, ko) => entry.file(ok, ko)), prefix + entry.name]);
-  } else {
-    const reader = entry.createReader();
-    for (;;) {
-      const batch = await new Promise((ok, ko) => reader.readEntries(ok, ko));
-      if (!batch.length) break;
-      for (const child of batch) await walkEntry(child, `${prefix}${entry.name}/`, out);
+// Le serveur tire le constructeur et le genre de ce nom : « Constructeur_-_Pack.part1.rar » doit rester lisible.
+function packName(raw) {
+  const name = raw.replace(ARCHIVE, '').replace(/\.part\d+$/i, '').replace(/[_+]+/g, ' ')
+    .replace(/\s*\(\d{1,2}\)\s*$/, '').replace(/\s+/g, ' ').trim();
+  return (name || raw).slice(0, 100);
+}
+const stemOf = (path) => path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+
+function byArchive(files) {
+  const groups = new Map();
+  for (const [file, path] of files) {
+    const key = path.toLowerCase().replace(/\.part\d+(?=\.rar$)/, '');
+    if (!groups.has(key)) groups.set(key, { name: packName(path.slice(path.lastIndexOf('/') + 1)), files: [] });
+    groups.get(key).files.push([file, path.slice(path.lastIndexOf('/') + 1)]);
+  }
+  return [...groups.values()];
+}
+
+function looseName(files) {
+  const stems = files.filter(([, path]) => !IMAGE.test(path)).map(([, path]) => stemOf(path));
+  if (stems.length === 1) return packName(stems[0]);
+  let common = stems[0] || '';
+  for (const stem of stems) while (!stem.startsWith(common)) common = common.slice(0, -1);
+  common = packName(common.replace(/[\s_\-.\d]+$/, ''));
+  return common.length >= 4 ? common : `Fichiers du ${new Date().toLocaleDateString('fr-FR').replaceAll('/', '-')}`;
+}
+
+// Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul.
+function planPacks(list) {
+  const folders = new Map(), loose = [], out = [];
+  for (const [file, path] of list.filter(([, p]) => !JUNK.test(p))) {
+    const cut = path.indexOf('/');
+    if (cut < 0) loose.push([file, path]);
+    else {
+      const top = path.slice(0, cut);
+      if (!folders.has(top)) folders.set(top, []);
+      folders.get(top).push([file, path.slice(cut + 1)]);
     }
   }
+  for (const [top, files] of folders) {
+    const onlyArchives = files.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
+    const split = onlyArchives ? byArchive(files.filter(([, p]) => ARCHIVE.test(p))) : [];
+    // Un dossier de téléchargements : chaque archive devient un pack.
+    if (split.length > 1) out.push(...split);
+    else out.push({ name: packName(top), files });
+  }
+  const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p)));
+  const others = loose.filter(([, p]) => !ARCHIVE.test(p) && !IMAGE.test(p));
+  for (const image of loose.filter(([, p]) => IMAGE.test(p))) {
+    // Une image à côté d'une archive en est la couverture.
+    const owner = archives.length === 1 && !others.length ? archives[0] : archives.find((a) => a.name === packName(stemOf(image[1])));
+    (owner ? owner.files : others).push(image);
+  }
+  out.push(...archives);
+  if (others.length) out.push({ name: looseName(others), files: others });
+  return out;
 }
-// Un fichier lâché à côté de la zone ne doit pas remplacer la page.
-for (const type of ['dragover', 'drop']) {
-  window.addEventListener(type, (e) => {
-    if (e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault();
-  });
-}
-const drop = $('#drop');
-drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
-drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', guard(async (e) => {
-  e.preventDefault();
-  drop.classList.remove('over');
-  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
-  const plain = [...e.dataTransfer.files].map((f) => [f, f.name]);
-  const out = [];
-  for (const entry of entries) await walkEntry(entry, '', out);
-  setPicked(entries.length ? out : plain);
-}));
 
-function sendPack(data) {
-  const xhr = new XMLHttpRequest(), bar = $('#progress');
-  bar.hidden = false;
-  xhr.upload.onprogress = (p) => p.lengthComputable && (bar.value = p.loaded / p.total);
+const optionsForm = $('#upload-options');
+function readOptions() {
+  const data = new FormData(optionsForm);
+  return { visibility: data.get('visibility'), keep_zip: data.has('keep_zip') };
+}
+function showOptions() {
+  const { visibility, keep_zip } = optionsForm.elements;
+  $('#import-options summary small').textContent = [visibility.selectedOptions[0].text,
+    keep_zip.checked ? 'archives gardées telles quelles' : 'archives décompressées'].join(' · ');
+}
+try {
+  const kept = JSON.parse(localStorage.getItem('import-options')) || {};
+  if (kept.visibility) optionsForm.elements.visibility.value = kept.visibility;
+  optionsForm.elements.keep_zip.checked = Boolean(kept.keep_zip);
+} catch { /* réglages illisibles : ceux par défaut */ }
+showOptions();
+optionsForm.onchange = () => { localStorage.setItem('import-options', JSON.stringify(readOptions())); showOptions(); };
+optionsForm.onsubmit = (e) => e.preventDefault();
+
+function nameNext(name) {
+  queue.next = name;
+  $('#next-name').hidden = !name;
+  $('#next-name span').textContent = name && `Le prochain pack ajouté s’appellera « ${name} ».`;
+}
+$('#next-name button').onclick = () => nameNext('');
+
+function addFiles(list) {
+  const options = readOptions();
+  const packs = planPacks(list);
+  if (!packs.length) return toast('Aucun fichier à envoyer');
+  if (queue.next) { packs[0].name = queue.next; nameNext(''); }
+  for (const pack of packs) {
+    const item = { ...pack, auto: pack.name, options, state: 'wait', note: '', el: h('li', {}), size: pack.files.reduce((n, [f]) => n + f.size, 0) };
+    queue.items.push(item);
+    $('#queue').append(item.el);
+    paint(item);
+  }
+  pump();
+}
+
+function paint(item) {
+  const { state, result, pack } = item;
+  const open = state === 'wait' || state === 'error';
+  const button = (label, onclick, className = 'mini') => h('button', { type: 'button', className, onclick }, label);
+  item.el.className = `job is-${state}`;
+  item.status = h('div', { className: 'sub' });
+  item.bar = state === 'send' || state === 'server' ? h('progress', { max: 1, value: state === 'server' ? 1 : 0 }) : null;
+  item.el.replaceChildren(...[
+    open
+      ? h('input', { value: item.name, maxLength: 100, title: 'Nom du pack, modifiable avant l’envoi', 'aria-label': 'Nom du pack',
+        oninput: (e) => { item.name = e.target.value.trim() || item.auto; }, onblur: () => setTimeout(pump) })
+      : h('b', { title: item.name }, state === 'done' ? result.name : item.name),
+    item.status,
+    h('div', { className: 'row' },
+      state === 'done' && !uploadOnly && button('Voir', () => openPack(result.id)),
+      state === 'done' && pack?.editable && button('Modifier', () => editPack(pack, () => refreshJob(item))),
+      state === 'error' && button('Réessayer', () => { item.state = 'wait'; paint(item); pump(); }),
+      (state === 'wait' || state === 'error') && button('Retirer', () => dropJob(item)),
+      state === 'send' && button('Annuler', () => dropJob(item))),
+    item.bar,
+  ].filter(Boolean));
+  tick(item);
+}
+
+function tick(item) {
+  const { state, files, size, pack } = item;
+  const what = `${plural(files.length, 'fichier')} · ${fmtSize(size)}`;
+  if (item.bar && state === 'send') item.bar.value = item.progress;
+  item.status.textContent = {
+    wait: () => `En attente · ${what}`,
+    send: () => (item.progress ? `Envoi ${Math.round(item.progress * 100)} % · ${fmtSize(size)}` : `Préparation · ${what}`),
+    server: () => 'Décompression et rangement sur le serveur…',
+    done: () => [pack?.maker, pack?.genres.join(', '), item.note].filter(Boolean).join(' · '),
+    error: () => item.note,
+  }[state]();
+}
+
+function showQueue() {
+  const count = (...states) => queue.items.filter((i) => states.includes(i.state)).length;
+  const left = count('wait', 'send', 'server'), done = count('done'), failed = count('error');
+  $('#queue-badge').hidden = !left && !failed;
+  $('#queue-badge').textContent = left || '!';
+  $('#queue-head').hidden = !queue.items.length;
+  $('#queue-head b').textContent = left ? [`${done} sur ${plural(done + left, 'pack envoyé', 'packs envoyés')}`, failed && plural(failed, 'échec')].filter(Boolean).join(' · ')
+    : [plural(done, 'pack envoyé', 'packs envoyés'), failed && plural(failed, 'échec')].filter(Boolean).join(' · ');
+  $('#queue-head button').hidden = !done;
+}
+
+function dropJob(item) {
+  item.state = 'removed';
+  item.xhr?.abort();
+  item.el.remove();
+  queue.items.splice(queue.items.indexOf(item), 1);
+  showQueue();
+}
+$('#queue-head button').onclick = () => queue.items.filter((i) => i.state === 'done').forEach(dropJob);
+
+function pump() {
+  while (queue.running < SENDING) {
+    // Deux envois du même nom se feraient concurrence sur la reconnaissance des doublons.
+    const busy = new Set(queue.items.filter((i) => i.state === 'send' || i.state === 'server').map((i) => i.name.toLowerCase()));
+    const item = queue.items.find((i) => i.state === 'wait' && !busy.has(i.name.toLowerCase()) && !i.el.contains(document.activeElement));
+    if (!item) break;
+    sendJob(item);
+  }
+  showQueue();
+}
+
+async function sendJob(item) {
+  queue.running++;
+  item.state = 'send';
+  item.progress = 0;
+  paint(item);
+  try {
+    const result = await uploadPack(item);
+    if (item.state === 'removed') return;
+    item.result = result;
+    item.note = importSummary(result);
+    await refreshJob(item).catch(() => {});
+    item.state = 'done';
+    paint(item);
+    if (view !== 'import') toast(`« ${result.name} » : ${item.note}`);
+    if (uploadOnly) return;
+    watchScan();
+    if (view === 'packs') guard(loadPacks)();
+  } catch (e) {
+    if (item.state === 'removed') return;
+    item.state = 'error';
+    item.note = e.message;
+    paint(item);
+    if (view !== 'import') toast(`« ${item.name} » : ${e.message}`);
+  } finally {
+    queue.running--;
+    pump();
+  }
+}
+
+// Constructeur et genres trouvés par le serveur.
+async function refreshJob(item) {
+  item.pack = (await api('/api/packs')).find((p) => p.id === item.result.id);
+  if (!item.pack) return;
+  item.result.name = item.pack.name;
+  if (item.state === 'done') paint(item);
+}
+
+async function uploadPack(item) {
+  const { visibility, keep_zip } = item.options;
+  const files = item.files.filter(([, path]) => IMPORTABLE.test(path));
+  if (!files.length) throw new Error('Aucun fichier reconnu');
+  if (files.length > 20000) throw new Error('Trop de fichiers pour un seul import.');
+  const { pack, send } = await api('/api/packs/check', 'POST', { name: item.name, visibility, files: files.map(([f, path]) => [path, f.size]) });
+  if (item.state === 'removed') throw new Error('Annulé');
+  // L'ordre compte : le serveur lit ces champs avant les fichiers.
+  const data = new FormData();
+  data.append('name', item.name);
+  data.append('visibility', visibility);
+  if (keep_zip) data.append('keep_zip', '1');
+  if (pack) data.append('target', pack.id);
+  for (const [file, path] of pack ? send.map((i) => files[i]) : files) data.append('files', file, path);
+  return postPack(item, data);
+}
+
+function postPack(item, data) {
+  const xhr = new XMLHttpRequest();
+  item.xhr = xhr;
+  xhr.upload.onprogress = (p) => { if (p.lengthComputable && item.state === 'send') { item.progress = p.loaded / p.total; tick(item); } };
+  // Tout est parti : interrompre maintenant n'annulerait plus la publication.
+  xhr.upload.onload = () => { if (item.state === 'send') { item.state = 'server'; paint(item); } };
   return new Promise((done, failed) => {
     xhr.onloadend = () => {
-      bar.hidden = true;
       let body = {};
       try { body = JSON.parse(xhr.responseText); } catch { /* réponse vide */ }
       if (xhr.status === 200) done(body);
@@ -1101,30 +1320,47 @@ function importSummary({ name, count, skipped, existing }) {
     : `« ${name} » existe déjà : rien à ajouter (${present})`;
 }
 
-$('#upload-form').addEventListener('submit', guard(async (e) => {
+window.addEventListener('beforeunload', (e) => {
+  if (queue.items.some((i) => ['wait', 'send', 'server'].includes(i.state))) e.preventDefault();
+});
+
+async function walkEntry(entry, prefix, out) {
+  if (entry.isFile) {
+    out.push([await new Promise((ok, ko) => entry.file(ok, ko)), prefix + entry.name]);
+  } else {
+    const reader = entry.createReader();
+    for (;;) {
+      const batch = await new Promise((ok, ko) => reader.readEntries(ok, ko));
+      if (!batch.length) break;
+      for (const child of batch) await walkEntry(child, `${prefix}${entry.name}/`, out);
+    }
+  }
+}
+const fromInput = (e) => {
+  const list = [...e.target.files].map((f) => [f, f.webkitRelativePath || f.name]);
+  e.target.value = '';
+  addFiles(list);
+};
+$('#pick-files').onchange = fromInput;
+$('#pick-folder').onchange = fromInput;
+// Un fichier lâché à côté de la zone ne doit pas remplacer la page.
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, (e) => {
+    if (e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault();
+  });
+}
+const importView = $('#view-import'), drop = $('#drop');
+importView.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); drop.classList.add('over'); } });
+importView.addEventListener('dragleave', (e) => { if (!importView.contains(e.relatedTarget)) drop.classList.remove('over'); });
+importView.addEventListener('drop', guard(async (e) => {
   e.preventDefault();
-  const form = e.target, button = form.querySelector('button.primary');
-  if (!picked.length) return toast('Ajoute des fichiers');
-  const data = new FormData(form);
-  button.disabled = true;
-  try {
-    const { pack, send, candidates } = await api('/api/packs/check', 'POST',
-      { name: data.get('name'), visibility: data.get('visibility'), files: picked.map(([f, path]) => [path, f.size]) });
-    const list = pack ? send.map((i) => picked[i]) : picked;
-    if (pack) data.append('target', pack.id);
-    if (candidates) $('#picked').textContent = `Comparaison des contenus avec « ${pack.name} »…`;
-    for (const [file, path] of list) data.append('files', file, path);
-    const body = await sendPack(data);
-    toast(importSummary(body));
-    form.reset();
-    picked = [];
-    $('#picked').textContent = '';
-    if (uploadOnly) return;
-    applyFilters({ pack: String(body.id) });
-    await loadFacets();
-    showView('explore', true);
-    watchScan();
-  } finally { button.disabled = false; }
+  drop.classList.remove('over');
+  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  const plain = [...e.dataTransfer.files].map((f) => [f, f.name]);
+  if (!entries.length && !plain.length) return;
+  const out = [];
+  for (const entry of entries) await walkEntry(entry, '', out);
+  addFiles(entries.length ? out : plain);
 }));
 
 /* ---------- réglages et analyse ---------- */

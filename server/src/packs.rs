@@ -74,6 +74,14 @@ fn list_files(dir: &FsPath, prefix: &str) -> Vec<Found> {
         .collect()
 }
 
+/// Constructeur affiché : celui saisi, sinon le début d'un nom « Constructeur - Pack ».
+fn maker<'a>(typed: &'a str, name: &'a str) -> &'a str {
+    if !typed.is_empty() {
+        return typed;
+    }
+    name.split_once(" - ").map_or("", |x| x.0.trim())
+}
+
 pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_json::Value>>> {
     let sql = Sql::visible(&user);
     let c = app.db.lock().unwrap();
@@ -91,7 +99,7 @@ pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_j
         .prepare(&format!(
             "SELECT p.id,p.name,p.description,p.genre,p.source,p.visibility,u.username,p.owner_id,
                     COUNT(s.id),IFNULL(SUM(s.size),0),p.created_at,p.cover<>'',
-                    IFNULL(SUM(s.family='audio'),0),IFNULL(SUM(s.family='preset'),0)
+                    IFNULL(SUM(s.family='audio'),0),IFNULL(SUM(s.family='preset'),0),p.vendor
              FROM packs p LEFT JOIN users u ON u.id=p.owner_id LEFT JOIN samples s ON s.pack_id=p.id
              WHERE {} GROUP BY p.id ORDER BY p.name COLLATE NOCASE",
             sql.where_sql()
@@ -104,8 +112,9 @@ pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_j
             } else {
                 typed.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
             };
+            let (name, vendor): (String, String) = (r.get(1)?, r.get(14)?);
             Ok(serde_json::json!({
-                "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
+                "id": r.get::<_, i64>(0)?, "name": name, "vendor": vendor, "maker": maker(&vendor, &name),
                 "description": r.get::<_, String>(2)?, "genre": typed, "genres": shown,
                 "source": r.get::<_, String>(4)?, "visibility": r.get::<_, String>(5)?,
                 "owner": r.get::<_, Option<String>>(6)?,
@@ -123,13 +132,14 @@ struct Upload {
     name: String,
     description: String,
     genre: String,
+    vendor: String,
     visibility: String,
     /// Pack que la vérification préalable a reconnu.
     target: Option<i64>,
 }
 
 async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> Res<Upload> {
-    let mut up = Upload { name: String::new(), description: String::new(), genre: String::new(), visibility: "shared".into(), target: None };
+    let mut up = Upload { name: String::new(), description: String::new(), genre: String::new(), vendor: String::new(), visibility: "shared".into(), target: None };
     let limit = app.cfg.max_upload;
     let mut total = 0u64;
     let mut files = 0usize;
@@ -142,6 +152,7 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
             "name" => up.name = field.text().await.map_err(broken)?.trim().chars().take(100).collect(),
             "description" => up.description = field.text().await.map_err(broken)?.trim().chars().take(2000).collect(),
             "genre" => up.genre = field.text().await.map_err(broken)?.trim().chars().take(60).collect(),
+            "vendor" => up.vendor = field.text().await.map_err(broken)?.trim().chars().take(60).collect(),
             "visibility" => {
                 if field.text().await.map_err(broken)? == "private" {
                     up.visibility = "private".into();
@@ -270,8 +281,8 @@ fn create(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<(i64, 
     let mut c = app.db.lock().unwrap();
     let tx = c.transaction()?;
     tx.execute(
-        "INSERT INTO packs(source,name,description,genre,owner_id,visibility,created_at) VALUES('up',?1,?2,?3,?4,?5,?6)",
-        params![up.name, up.description, up.genre, user.id, up.visibility, now()],
+        "INSERT INTO packs(source,name,description,genre,owner_id,visibility,created_at,vendor) VALUES('up',?1,?2,?3,?4,?5,?6,?7)",
+        params![up.name, up.description, up.genre, user.id, up.visibility, now(), up.vendor],
     )?;
     let id = tx.last_insert_rowid();
     let dest = app.root_dir("up").join(id.to_string());
@@ -392,6 +403,7 @@ pub struct Edit {
     name: Option<String>,
     description: Option<String>,
     genre: Option<String>,
+    vendor: Option<String>,
     visibility: Option<String>,
 }
 
@@ -408,6 +420,9 @@ pub async fn edit(State(app): State<Shared>, user: User, Path(id): Path<i64>, Js
     }
     if let Some(v) = e.genre {
         c.execute("UPDATE packs SET genre=?2 WHERE id=?1", params![id, v])?;
+    }
+    if let Some(v) = e.vendor {
+        c.execute("UPDATE packs SET vendor=?2 WHERE id=?1", params![id, v.trim().chars().take(60).collect::<String>()])?;
     }
     if let Some(v) = e.visibility.filter(|v| v == "shared" || v == "private") {
         c.execute("UPDATE packs SET visibility=?2 WHERE id=?1", params![id, v])?;
@@ -613,8 +628,7 @@ mod tests {
         out
     }
 
-    #[tokio::test]
-    async fn web_import_compares_content_before_calling_it_a_duplicate() {
+    async fn test_app() -> (PathBuf, Shared, String) {
         let dir = std::env::temp_dir().join(format!("legabrowser-import-{}", random_token()));
         for sub in ["data/uploads", "data/tmp", "data/preview", "library"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
@@ -632,6 +646,37 @@ mod tests {
         let (headers, _) = call(&app, "", "POST", "/api/auth/register", "application/json", account.to_string().into_bytes()).await;
         let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
 
+        (dir, app, cookie)
+    }
+
+    async fn finish_test(dir: PathBuf, app: Shared) {
+        while app.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn pack_maker_comes_from_the_name_until_typed() {
+        let (dir, app, cookie) = test_app().await;
+        let (_, published) = web_import(&app, &cookie, "Kit/kick.wav", &wav(1000)).await;
+        let uri = format!("/api/packs/{}", published["id"]);
+        for (change, vendor, maker) in [
+            (serde_json::json!({ "name": "Cymatics - Eternity" }), "", "Cymatics"),
+            (serde_json::json!({ "vendor": " Splice " }), "Splice", "Splice"),
+            (serde_json::json!({ "vendor": "", "name": "Kit" }), "", ""),
+        ] {
+            json(&app, &cookie, "PATCH", &uri, change).await;
+            let packs = json(&app, &cookie, "GET", "/api/packs", serde_json::Value::Null).await;
+            assert_eq!((packs[0]["vendor"].as_str(), packs[0]["maker"].as_str()), (Some(vendor), Some(maker)));
+        }
+        finish_test(dir, app).await;
+    }
+
+    #[tokio::test]
+    async fn web_import_compares_content_before_calling_it_a_duplicate() {
+        let (dir, app, cookie) = test_app().await;
         let (first, second) = (wav(1000), wav(2000));
         assert_eq!(first.len(), second.len());
         assert_ne!(first, second);
@@ -650,11 +695,6 @@ mod tests {
         let (_, published) = web_import(&app, &cookie, path, &second).await;
         assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(0), Some(1)));
         assert_eq!(contents(&app, &cookie, pack).await, [first, second]);
-
-        while app.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        drop(app);
-        let _ = std::fs::remove_dir_all(dir);
+        finish_test(dir, app).await;
     }
 }

@@ -34,7 +34,7 @@ function renderHome({ stats, packs, projects, activity }) {
     [stats.files, 'Fichiers', explore({})],
     [stats.packs, 'Packs', () => showView('packs')],
     [stats.projects, 'Projets', explore({ family: 'project', sort: 'added', dir: 'desc' })],
-    [stats.wip, 'Projets en cours', () => { board.state = 'wip'; showView('artists'); }],
+    [stats.wip, 'Projets en cours', () => { board.state = 'wip'; board.artist = null; showView('artists'); }],
     [stats.week, 'Ajouts sur 7 jours', explore({ sort: 'added', dir: 'desc' })],
   ].map(([n, label, onclick]) => h('button', { type: 'button', onclick }, h('b', {}, n.toLocaleString('fr-FR')), label)));
 
