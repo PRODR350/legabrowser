@@ -549,6 +549,26 @@ select.state.s-todo{color:var(--dim);border-color:var(--line-2);background:trans
 @media(max-width:1499px){.list-head,.sample{grid-template-columns:16px 40px 30px minmax(150px,1fr) 130px 92px 48px 74px 40px 148px;gap:12px}.sample canvas{width:130px}}
 @media(max-width:1279px){.list-head,.sample{grid-template-columns:16px 40px 30px minmax(130px,1fr) 120px 74px 40px 148px}.sample .vst,.sample .dur,.h-vst,.h-dur{display:none}.sample canvas{width:120px}#now{width:190px}.home-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:1100px){#app{grid-template-columns:204px minmax(0,1fr)}#brand{width:auto}main{padding:0 18px 18px}.list-top{margin-inline:-18px;padding-inline:18px}.filterbar{gap:6px}.filterbar>select,.filterbar>button,.drop-filter>summary{padding:0 8px}.filterbar>.grow{display:none}.filterbar>#save-search{margin-left:auto}.filterbar>#save-search,.filterbar>#reset{padding:0 5px}.filterbar>#save-search span,.filterbar>#reset span,#who{font-size:0}#who::before{font-size:12.5px}#who{gap:0}}
+/* boîte à rythmes */
+#view-beat>*{max-width:1060px}
+#beat-bar,#beat-export{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin:0 8px 16px}
+#beat-bar label{display:flex;align-items:center;gap:8px;color:var(--dim)}
+#beat-bar input[type=range]{width:110px;padding:0;border:0}
+#beat-bar .primary{min-width:96px}
+#beat-grid{display:flex;flex-direction:column;gap:6px;overflow-x:auto;margin:0 8px 16px;padding-bottom:4px}
+.lane{display:grid;grid-template-columns:48px minmax(90px,170px) 32px 32px 70px minmax(384px,1fr);align-items:center;gap:8px;min-width:max-content;padding:7px 10px;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.lane>button{height:30px;padding:0 8px}
+.lane>.hit{justify-content:flex-start;overflow:hidden}
+.lane>input[type=range]{width:100%;padding:0;border:0}
+.lane.muted .cells,.lane.muted>.hit{opacity:.4}
+.cells{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px}
+.cells .cell{height:30px;min-width:21px;padding:0;border-radius:5px;touch-action:none}
+.cells .cell:nth-child(4n+1):not([aria-pressed=true]){background:var(--hover)}
+.cells .cell[aria-pressed=true]{background:var(--accent);border-color:transparent}
+.cells .cell.now{outline:2px solid var(--accent-2);outline-offset:0}
+.cells .cell:active{transform:none}
+#view-beat>p{margin-left:8px}
+#nav button.sounding::after{content:"";width:7px;height:7px;margin-left:auto;border-radius:50%;background:var(--accent-2)}
 @media(max-width:950px){#brand b{display:none}.list-head,.sample{grid-template-columns:16px 40px 30px minmax(110px,1fr) 70px 40px 134px;gap:9px}.sample canvas,.sample .file,.h-wave{display:none}.actions button,.actions a{width:26px}#big-wave,#volume,footer .vol,#time,#length{display:none}#now{flex:1}}
 @media(max-width:700px){#app{grid-template-areas:"top" "side" "main" "player";grid-template-columns:minmax(0,1fr);grid-template-rows:52px 28% minmax(0,1fr) auto}#topbar{grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding-inline:8px}.top-start{gap:4px}#scan-status,.search kbd{display:none}aside{border-right:0;border-bottom:1px solid var(--line)}main{padding:0 8px 8px}.list-top{margin-inline:-8px;padding-inline:8px}.list-head,.sample{grid-template-columns:40px 30px minmax(0,1fr) 40px 104px;gap:8px;padding-inline:4px}.list-head>:first-child,.sample .pick,.sample .key,.list-head [data-sort=key]{display:none}.sample .actions{overflow:hidden}.recent{grid-template-columns:34px minmax(0,1fr) auto}.recent time{display:none}footer{flex-wrap:wrap}}
 /* fenêtre d'envoi ouverte depuis FL Studio */

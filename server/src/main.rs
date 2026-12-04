@@ -15,11 +15,11 @@ mod scan;
 mod search;
 mod unpack;
 mod wanted;
+mod web;
 
 use crate::error::{bad, forbidden, Res};
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{header, HeaderValue};
-use axum::response::IntoResponse;
+use axum::http::HeaderMap;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension};
@@ -118,19 +118,9 @@ async fn set_library(State(app): State<Shared>, user: auth::User, Json(l): Json<
 
 macro_rules! asset {
     ($file:literal, $mime:literal) => {
-        get(|| async {
-            (
-                [
-                    (header::CONTENT_TYPE, HeaderValue::from_static($mime)),
-                    (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-                    (
-                        header::CONTENT_SECURITY_POLICY,
-                        HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
-                    ),
-                ],
-                include_str!(concat!("../static/", $file)),
-            )
-                .into_response()
+        get(|headers: HeaderMap| async move {
+            static PACKED: std::sync::OnceLock<web::Packed> = std::sync::OnceLock::new();
+            web::asset(&headers, $mime, include_str!(concat!("../static/", $file)), &PACKED)
         })
     };
 }
@@ -140,6 +130,7 @@ fn router(app: Shared) -> Router {
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/midi.js", asset!("midi.js", "text/javascript; charset=utf-8"))
+        .route("/beat.js", asset!("beat.js", "text/javascript; charset=utf-8"))
         .route("/artists.js", asset!("artists.js", "text/javascript; charset=utf-8"))
         .route("/home.js", asset!("home.js", "text/javascript; charset=utf-8"))
         .route("/wanted.js", asset!("wanted.js", "text/javascript; charset=utf-8"))
@@ -182,6 +173,7 @@ fn router(app: Shared) -> Router {
         .route("/api/searches/{id}", delete(collections::delete_search))
         .route("/api/wanted", get(wanted::list).post(wanted::add))
         .route("/api/wanted/{id}", delete(wanted::delete))
+        .layer(axum::middleware::from_fn(web::compress_json))
         .with_state(app)
 }
 

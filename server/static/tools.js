@@ -115,6 +115,7 @@ function sampleEntries(s, index) {
     [s.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris', () => toggleFavorite(s), 'F'],
     [many > 1 ? `Ajouter ${many} fichiers à une collection…` : 'Ajouter à une collection…', () => collectDialog(s), 'C'],
     sound && ['Trouver des sons compatibles', () => similar(s), 'S'],
+    sound && ['Mettre dans la boîte à rythmes', () => sendToBeat(s), 'B'],
     (s.bpm || s.key) && ['Régler mon projet sur ce son', () => adoptAsProject(s)],
     ['Voir le pack', () => openPack(s.pack_id)],
     playable && ['Fiche détaillée', () => details(s)],
@@ -148,7 +149,8 @@ function showShortcuts() {
     window.LS_SHELL && hotkey && [hotkey.replace('Super', 'Windows'), 'Afficher ou masquer LegaBrowser, depuis n’importe quel programme'],
     ['Ctrl K', 'Palette de commandes'], ['/', 'Rechercher'], ['↓ dans la recherche', 'Passer aux résultats'],
     ['Espace', 'Lecture / pause'], ['↑ ↓', 'Fichier précédent / suivant'], ['F', 'Favori'], ['L', 'Boucle'],
-    ['C', 'Ajouter à une collection'], ['S', 'Sons compatibles'], ['R', 'Un son au hasard'], ['T', 'Tap tempo'],
+    ['C', 'Ajouter à une collection'], ['S', 'Sons compatibles'], ['B', 'Mettre dans la boîte à rythmes'], ['R', 'Un son au hasard'], ['T', 'Tap tempo'],
+    ['Glisser sur la forme d’onde', 'Répéter un passage ; un clic l’annule'],
     window.LS_SHELL && ['M', 'Mini lecteur'], ['Alt ← →', 'Précédent / suivant'], ['Clic droit', 'Toutes les actions d’un fichier'], ['?', 'Cette aide'],
   ].filter(Boolean);
   dialog('Raccourcis clavier', [h('dl', { className: 'facts' }, rows.flatMap(([k, what]) => [h('dt', {}, h('kbd', {}, k)), h('dd', {}, what)]))],
@@ -163,6 +165,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 't') tapTempo();
   else if (k === 'c' && s) guard(() => collectDialog(s))();
   else if (k === 's' && s && s.family === 'audio') similar(s);
+  else if (k === 'b' && s && s.family === 'audio') sendToBeat(s);
   else if (k === 'm' && window.LS_SHELL) toggleMini();
   else if (k === '?') showShortcuts();
   else return;

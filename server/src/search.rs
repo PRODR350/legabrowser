@@ -364,10 +364,21 @@ pub fn one(c: &Connection, user: &User, id: i64) -> Res<Sample> {
     fetch(c, user, sql, "s.id", 1, 0)?.pop().ok_or_else(not_found)
 }
 
+const SORTED_BY_INDEX: i64 = 4000;
+
 pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filter>) -> Res<Json<serde_json::Value>> {
     let sql = build(&user, &f);
     let dir = if f.dir == "desc" { "DESC" } else { "ASC" };
     let seed = f.seed.parse::<i64>().unwrap_or(1).rem_euclid(100_000) + 7;
+    let c = app.db.lock().unwrap();
+    let total: i64 = c.query_row(
+        &format!("SELECT COUNT(*) {FROM} WHERE {}", sql.where_sql()),
+        params_from_iter(sql.params.iter()),
+        |r| r.get(0),
+    )?;
+    // Parcourir un index trié n'est rapide que si les résultats sont nombreux ; pour une poignée,
+    // il vaut mieux les trouver puis les trier. Le `+` interdit alors l'index à SQLite.
+    let plus = if total > SORTED_BY_INDEX { "" } else { "+" };
     let order = match f.sort.as_str() {
         "bpm" => format!("s.bpm IS NULL, s.bpm {dir}, s.name COLLATE NOCASE"),
         "key" => format!("s.key_note IS NULL, s.key_note {dir}, s.key_mode, s.name COLLATE NOCASE"),
@@ -380,17 +391,11 @@ pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filte
              s.ext {dir}, s.name COLLATE NOCASE"
         ),
         "duration" => format!("s.duration IS NULL, s.duration {dir}, s.id"),
-        "added" => format!("s.added_at {dir}, s.id {dir}"),
+        "added" => format!("{plus}s.added_at {dir}, s.id {dir}"),
         "popular" => format!("s.downloads {dir}, s.name COLLATE NOCASE"),
         "random" => format!("((s.id * {seed} * 2654435761) % 1000003), s.id"),
-        _ => format!("s.name COLLATE NOCASE {dir}, s.id"),
+        _ => format!("{plus}s.name COLLATE NOCASE {dir}, s.id"),
     };
-    let c = app.db.lock().unwrap();
-    let total: i64 = c.query_row(
-        &format!("SELECT COUNT(*) {FROM} WHERE {}", sql.where_sql()),
-        params_from_iter(sql.params.iter()),
-        |r| r.get(0),
-    )?;
     let limit = f.limit.unwrap_or(100).clamp(1, 500);
     let items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
     Ok(Json(serde_json::json!({ "total": total, "items": items })))

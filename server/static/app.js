@@ -219,7 +219,7 @@ function openPalette() {
 function closePalette() { $('#palette').hidden = true; }
 async function paletteResults(q) {
   const ql = q.trim().toLowerCase();
-  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['recent', 'Récents'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages']]
+  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['recent', 'Récents'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['beat', 'Boîte à rythmes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages']]
     .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
   const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
     run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
@@ -385,7 +385,7 @@ function showView(name, keepScope) {
   if (name === 'explore' && !keepScope) scope = {};
   const searching = SEARCHING.includes(name);
   $('#view-search').hidden = !searching;
-  for (const v of ['home', 'packs', 'artists', 'wanted', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
+  for (const v of ['home', 'packs', 'artists', 'beat', 'wanted', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   markScope();
   if (!trail.replaying) remember();
@@ -396,6 +396,7 @@ function showView(name, keepScope) {
   if (name === 'packs') guard(loadPacks)();
   if (name === 'artists') guard(loadArtists)();
   if (name === 'wanted') guard(loadWanted)();
+  if (name === 'beat') renderBeat();
   if (name === 'settings') guard(loadSettings)();
 }
 $$('#nav button').forEach((b) => (b.onclick = () => showView(b.dataset.view)));
@@ -633,10 +634,17 @@ const audio = $('#audio');
 // Le lecteur pilote l'élément audio ou, pour un MIDI, scoreDeck qui en imite l'interface.
 let deck = audio;
 const progress = () => (deck.duration ? deck.currentTime / deck.duration : 0);
+// Passage du son répété en boucle : [début, fin] en fraction de sa durée.
+let region = null;
 function drawPlayer() {
   if (!current) return;
-  if (deck === scoreDeck) scoreDeck.draw($('#big-wave'));
-  else drawWave($('#big-wave'), current.peaks, progress());
+  const canvas = $('#big-wave');
+  if (deck === scoreDeck) return scoreDeck.draw(canvas);
+  drawWave(canvas, current.peaks, progress());
+  if (!region) return;
+  const g = canvas.getContext('2d');
+  g.fillStyle = `${waveColors[2]}40`;
+  g.fillRect(region[0] * canvas.width, 0, (region[1] - region[0]) * canvas.width, canvas.height);
 }
 function rate() {
   const midi = deck === scoreDeck, bpm = midi ? scoreDeck.bpm : current?.bpm;
@@ -680,6 +688,7 @@ function play(index) {
   if (!midi && s.family !== 'audio') return;
   if (current && current !== s && current.family === 'audio' && current.el) drawWave(current.el.querySelector('canvas'), current.peaks);
   deck.pause();
+  region = null;
   current = s;
   noteRecent(s);
   deck = midi ? scoreDeck : audio;
@@ -744,6 +753,7 @@ for (const d of [audio, scoreDeck]) {
 }
 (function animate() {
   if (current && !deck.paused && deck.duration) {
+    if (region && deck === audio && audio.currentTime >= region[1] * audio.duration) audio.currentTime = region[0] * audio.duration;
     drawPlayer();
     if (deck === audio && current.el && current.el.isConnected) drawWave(current.el.querySelector('canvas'), current.peaks, progress());
   }
@@ -754,8 +764,35 @@ for (const d of [audio, scoreDeck]) {
   }
   requestAnimationFrame(animate);
 })();
+let sweep = null;
+const waveAt = (e) => {
+  const r = e.target.getBoundingClientRect();
+  // Un peu avant la toute fin : le son ne doit pas se terminer avant de reboucler.
+  return Math.min(0.995, Math.max(0, (e.clientX - r.left) / r.width));
+};
+$('#big-wave').onpointerdown = (e) => {
+  sweep = null;
+  if (e.button || !current || deck !== audio || !audio.duration) return;
+  sweep = { x: e.clientX, from: waveAt(e), moved: false };
+  e.target.setPointerCapture(e.pointerId);
+};
+$('#big-wave').onpointermove = (e) => {
+  if (!sweep || !e.buttons || (!sweep.moved && Math.abs(e.clientX - sweep.x) < 6)) return;
+  sweep.moved = true;
+  const to = waveAt(e);
+  region = [Math.min(sweep.from, to), Math.max(sweep.from, to)];
+  drawPlayer();
+};
+$('#big-wave').onpointerup = () => {
+  if (!sweep?.moved) return;
+  audio.currentTime = region[0] * audio.duration;
+  if (audio.paused) audio.play();
+};
 $('#big-wave').onclick = (e) => {
+  // La fin d'un glissé déclenche aussi un clic : il ne doit pas effacer le passage.
+  if (sweep?.moved) return (sweep = null);
   if (!current || !deck.duration) return;
+  region = null;
   const r = e.target.getBoundingClientRect(), x = e.clientX - r.left;
   deck.currentTime = deck === scoreDeck ? scoreDeck.timeAt(x, r.width) : (x / r.width) * audio.duration;
   drawPlayer();

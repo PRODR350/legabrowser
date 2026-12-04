@@ -7,6 +7,7 @@ edition = "2021"
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["multipart"] }
+flate2 = "1"
 getrandom = "0.2"
 hound = "3.5"
 rusqlite = { version = "0.32", features = ["bundled"] }

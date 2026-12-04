@@ -94,6 +94,15 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         }
     }
     c.execute("CREATE INDEX IF NOT EXISTS samples_family ON samples(family)", [])?;
+    // pack_id accompagne chaque index : la visibilité se vérifie sans relire la ligne du fichier.
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS samples_by_name ON samples(name COLLATE NOCASE, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_added ON samples(added_at, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_category ON samples(category, name COLLATE NOCASE, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_ext ON samples(ext, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_pack_genre ON samples(pack_id, genre);
+         CREATE INDEX IF NOT EXISTS samples_by_pack_total ON samples(pack_id, family, size);",
+    )?;
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         // Les ZIP déjà indexés sont relus : ceux qui sont des projets FL zippés rejoignent les projets.
