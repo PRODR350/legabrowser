@@ -44,6 +44,7 @@ Source: "..\target\x86_64-pc-windows-msvc\release\legasplice-desktop.exe"; DestD
 ; Même programme sous un second nom : FL ne passe pas d'argument aux « External tools ».
 Source: "..\target\x86_64-pc-windows-msvc\release\legasplice-desktop.exe"; DestDir: "{app}"; DestName: "LegaBrowser Upload.exe"; Flags: ignoreversion
 Source: "..\target\plugin\LegaBrowserPlugin_artefacts\Release\VST3\LegaBrowser.vst3\*"; DestDir: "{app}\VST3\LegaBrowser.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: vst3
+Source: "..\plugin\LICENSE"; DestDir: "{app}\VST3"; DestName: "LICENSE.txt"; Flags: ignoreversion; Tasks: vst3
 
 [Icons]
 Name: "{autoprograms}\LegaBrowser"; Filename: "{app}\LegaBrowser.exe"

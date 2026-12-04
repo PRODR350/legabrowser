@@ -31,4 +31,7 @@ du plugin. La connexion au compte se fait une fois dans la fenêtre du plugin.
 
 - VST3 uniquement (pas de CLAP).
 - La pré-écoute sort par WebView2 vers Windows, pas par le mixer du DAW.
-- Distribution : JUCE impose l'AGPLv3 ou une licence commerciale.
+
+## Licence
+
+Le plugin (ce dossier) est distribué sous [AGPLv3](LICENSE), la licence libre de JUCE.

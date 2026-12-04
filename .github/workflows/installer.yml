@@ -64,7 +64,7 @@ jobs:
           $setup = "target\installer\LegaBrowser-Setup-$version.exe"
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE) {
-            gh release create $env:TAG $setup --verify-tag --title "LegaBrowser $version" --notes "Application Windows : télécharger ``LegaBrowser-Setup-$version.exe``. L'installeur n'est pas signé : si Windows SmartScreen s'affiche, « Informations complémentaires » puis « Exécuter quand même ». Serveur : image ``ghcr.io/prodr350/legabrowser:$version``."
+            gh release create $env:TAG $setup --verify-tag --title "LegaBrowser $version" --notes "Application Windows : télécharger ``LegaBrowser-Setup-$version.exe``. L'installeur n'est pas signé : si Windows SmartScreen s'affiche, « Informations complémentaires » puis « Exécuter quand même ». Le plugin VST3 proposé par l'installeur est sous AGPLv3, sources dans ``plugin/`` à ce tag. Serveur : image ``ghcr.io/prodr350/legabrowser:$version``."
           } else {
             gh release upload $env:TAG $setup --clobber
           }
