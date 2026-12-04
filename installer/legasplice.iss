@@ -53,6 +53,8 @@ Name: "{autodesktop}\LegaBrowser"; Filename: "{app}\LegaBrowser.exe"; Tasks: des
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LegaBrowser Sync"; ValueData: """{app}\LegaBrowser.exe"" --sync"; Flags: uninsdeletevalue; Tasks: fltab\sync
+; Valeur créée par le réglage « Démarrer avec Windows » de l'application : à retirer avec elle.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "LegaBrowser"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 Filename: "{app}\LegaBrowser.exe"; Parameters: "--install-fl"; StatusMsg: "Installation de l'onglet FL Studio..."; Flags: runhidden waituntilterminated; Tasks: fltab

@@ -510,7 +510,7 @@ select.state{width:100%;padding:5px 10px;font-size:12px;color:var(--state);borde
 
 @media(max-width:1499px){.list-head,.sample{grid-template-columns:16px 40px 30px minmax(150px,1fr) 130px 92px 48px 74px 40px 148px;gap:12px}.sample canvas{width:130px}}
 @media(max-width:1279px){.list-head,.sample{grid-template-columns:16px 40px 30px minmax(130px,1fr) 120px 74px 40px 148px}.sample .vst,.sample .dur,.h-vst,.h-dur{display:none}.sample canvas{width:120px}#now{width:190px}.home-cols{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:1100px){#app{grid-template-columns:204px minmax(0,1fr)}#brand{width:auto}main{padding:0 18px 18px}.list-top{margin-inline:-18px;padding-inline:18px}.filterbar>#save-search span,.filterbar>#reset span,#who{font-size:0}#who::before{font-size:12.5px}#who{gap:0}}
+@media(max-width:1100px){#app{grid-template-columns:204px minmax(0,1fr)}#brand{width:auto}main{padding:0 18px 18px}.list-top{margin-inline:-18px;padding-inline:18px}.filterbar{gap:6px}.filterbar>select,.filterbar>button,.drop-filter>summary{padding:0 8px}.filterbar>.grow{display:none}.filterbar>#save-search{margin-left:auto}.filterbar>#save-search,.filterbar>#reset{padding:0 5px}.filterbar>#save-search span,.filterbar>#reset span,#who{font-size:0}#who::before{font-size:12.5px}#who{gap:0}}
 @media(max-width:950px){#brand b{display:none}.list-head,.sample{grid-template-columns:16px 40px 30px minmax(110px,1fr) 70px 40px 134px;gap:9px}.sample canvas,.sample .file,.h-wave{display:none}.actions button,.actions a{width:26px}#big-wave,#volume,footer .vol,#time,#length{display:none}#now{flex:1}}
 @media(max-width:700px){#app{grid-template-areas:"top" "side" "main" "player";grid-template-columns:minmax(0,1fr);grid-template-rows:52px 28% minmax(0,1fr) auto}#topbar{grid-template-columns:auto minmax(0,1fr) auto;gap:8px;padding-inline:8px}.top-start{gap:4px}#scan-status,.search kbd{display:none}aside{border-right:0;border-bottom:1px solid var(--line)}main{padding:0 8px 8px}.list-top{margin-inline:-8px;padding-inline:8px}.list-head,.sample{grid-template-columns:40px 30px minmax(0,1fr) 40px 104px;gap:8px;padding-inline:4px}.list-head>:first-child,.sample .pick,.sample .key,.list-head [data-sort=key]{display:none}.sample .actions{overflow:hidden}.recent{grid-template-columns:34px minmax(0,1fr) auto}.recent time{display:none}footer{flex-wrap:wrap}}
 /* fenêtre d'envoi ouverte depuis FL Studio */
@@ -525,3 +525,66 @@ body:not(.upload-only):has(#app:not([hidden])) #ls-drag{display:none}
 body:not(.upload-only):has(#app:not([hidden])) #ls-cap{height:8px}
 body:has(#ls-win) #topbar{padding-right:150px;user-select:none;app-region:drag;-webkit-app-region:drag}
 body:has(#ls-win) #topbar :is(button,.search,.who){app-region:no-drag;-webkit-app-region:no-drag}
+
+/* réglages */
+#accents{display:flex;gap:8px}
+#accents button{width:26px;height:26px;padding:0;border-radius:50%;background:var(--swatch);border:2px solid transparent}
+#accents button.active{border-color:#fff;box-shadow:0 0 0 3px #ffffff22}
+.panel label.check{margin:9px 0}
+.panel label.check+h3,.panel .row+h3{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+#hotkey-error:empty{display:none}
+#hotkey-error{text-align:left;margin-top:8px}
+#shell-hint{max-width:620px}
+footer>#tap{width:auto;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--line-2);font-size:12px}
+.menu small{max-width:230px}
+
+/* menu du clic droit */
+#context{position:fixed;z-index:30;min-width:250px;max-width:320px;padding:6px;border-radius:10px;background:#1b1b1ffa;border:1px solid var(--line-3);box-shadow:var(--shadow);display:flex;flex-direction:column;animation:pop2 .14s var(--ease)}
+#context button{justify-content:space-between;gap:16px;padding:7px 10px;border:0;border-radius:6px;background:none;font-size:12.5px;text-align:left;white-space:normal}
+#context button:hover{background:var(--accent-soft)}
+
+/* liste compacte */
+body.compact .sample{height:40px}
+body.compact .sample>.art{width:28px;height:28px}
+body.compact .sample .sub{display:none}
+body.compact .sample canvas{height:24px}
+body.compact .go{height:26px}
+
+/* mini lecteur de l'application Windows */
+html.ls-mini #app{grid-template-areas:"top" "side" "main" "player";grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr) auto}
+html.ls-mini #topbar{position:relative;display:flex;padding:38px 8px 6px}
+html.ls-mini body:has(#ls-win) #topbar{padding-right:8px}
+html.ls-mini .top-start{position:absolute;left:10px;top:5px}
+html.ls-mini #brand{width:auto;font-size:13px;gap:7px}
+html.ls-mini #brand b{display:inline}
+html.ls-mini #brand .logo{width:20px;height:20px}
+html.ls-mini :is(.trail,.top-end,.search kbd,.page-head,#tagbar){display:none}
+html.ls-mini aside{overflow:visible;padding:3px 6px;border-right:0;border-bottom:1px solid var(--line)}
+html.ls-mini aside>:not(#nav){display:none}
+html.ls-mini aside>nav{display:flex;flex-direction:row;justify-content:space-between;gap:0}
+html.ls-mini aside nav h2{display:none}
+html.ls-mini aside nav button{gap:0;padding:7px;font-size:0}
+html.ls-mini main{padding:0 8px 8px}
+html.ls-mini .types{overflow-x:auto;scrollbar-width:none}
+html.ls-mini .types button{flex-shrink:0}
+html.ls-mini .filterbar{gap:6px;padding-top:8px}
+html.ls-mini .filterbar>:is(#save-search,#reset,.grow){display:none}
+html.ls-mini .list-top{margin-inline:-8px;padding-inline:8px}
+html.ls-mini :is(.list-head,.sample){grid-template-columns:32px 28px minmax(0,1fr) 62px 34px 28px;gap:7px;padding-inline:2px}
+html.ls-mini .sample{height:48px}
+html.ls-mini .sample>.art{width:32px;height:32px}
+html.ls-mini .sample :is(.pick,canvas,.file,.vst,.dur){display:none}
+html.ls-mini .sample .key{display:block;overflow:hidden}
+html.ls-mini .sample .badge small{display:none}
+html.ls-mini .sample .actions>:not(:first-child){display:none}
+html.ls-mini .list-head>:is(:first-child,.h-wave,.h-vst,.h-dur){display:none}
+html.ls-mini .list-head [data-sort=key]{display:block}
+html.ls-mini footer{flex-wrap:wrap;gap:4px;padding:6px 8px 8px}
+html.ls-mini #art{width:36px;height:36px;margin-left:4px}
+html.ls-mini #now{flex:1;width:auto;padding:0 8px}
+html.ls-mini #big-wave{display:block;order:1;flex:1 0 100%;height:34px}
+html.ls-mini :is(#time,#length,#volume,#instrument,footer .vol){display:none}
+html.ls-mini footer label{order:2}
+html.ls-mini :is(#project-bpm,#tap,footer label~span){order:3}
+html.ls-mini .cards{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin:0}
+html.ls-mini .home-cols{grid-template-columns:minmax(0,1fr)}

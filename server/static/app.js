@@ -4,7 +4,7 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 const NOTES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const PAGE = 100;
 const native = Boolean(window.LS_DESKTOP && window.ipc);
-const SEARCHING = ['explore', 'favorites', 'mine'];
+const SEARCHING = ['explore', 'favorites', 'mine', 'recent'];
 
 let me = null;
 let view = 'explore';
@@ -103,7 +103,7 @@ function applyFilters(params) {
     }
   }
   scope = {};
-  for (const k of ['folder', 'collection', 'favorite', 'owner']) if (params[k]) scope[k] = params[k];
+  for (const k of ['folder', 'collection', 'favorite', 'owner', 'recent']) if (params[k]) scope[k] = params[k];
 }
 const queryString = () => new URLSearchParams(filters()).toString();
 
@@ -219,12 +219,12 @@ function openPalette() {
 function closePalette() { $('#palette').hidden = true; }
 async function paletteResults(q) {
   const ql = q.trim().toLowerCase();
-  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages']]
+  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['recent', 'Récents'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages']]
     .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
   const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
     run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
   const cols = [...collectionNames].map(([id, name]) => ({ group: 'Collections', label: name, text: '★', run: () => openScope({ collection: id }) }));
-  let out = [...pages, ...packs, ...cols].filter((x) => !ql || x.label.toLowerCase().includes(ql));
+  let out = [...pages, ...paletteActions(), ...packs, ...cols].filter((x) => !ql || x.label.toLowerCase().includes(ql));
   if (ql) {
     const data = await api(`/api/samples?${new URLSearchParams({ q, limit: 6 })}`);
     const samples = data.items.map((s) => ({ group: 'Fichiers', label: s.name, hue: artHue(s),
@@ -287,6 +287,7 @@ async function search(append = false) {
   params.set('limit', PAGE);
   params.set('offset', append ? items.length : 0);
   params.set('seed', seed);
+  if (params.has('recent')) params.set('ids', recentIds().join(',') || '0');
   $('#results').classList.add('loading');
   let data;
   try { data = await api(`/api/samples?${params}`); } finally { if (no === requestNo) $('#results').classList.remove('loading'); }
@@ -295,9 +296,10 @@ async function search(append = false) {
   total = data.total;
   if (!append) { items = []; selected.clear(); cursor = -1; $('#results').replaceChildren(); }
   const start = items.length;
+  if (params.has('recent') && !sortSelect.value) byRecency(data.items);
   items.push(...data.items);
   data.items.forEach((s, i) => $('#results').append(row(s, start + i)));
-  if (!items.length) $('#results').append(h('div', { className: 'empty' }, 'Aucun fichier ne correspond.'));
+  if (!items.length) $('#results').append(h('div', { className: 'empty' }, params.has('recent') && !recentIds().length ? 'Rien écouté pour le moment.' : 'Aucun fichier ne correspond.'));
   $('#count').textContent = `${total} fichier${total > 1 ? 's' : ''}`;
   $('#more').hidden = items.length >= total;
   crumbs();
@@ -306,7 +308,7 @@ async function search(append = false) {
   syncPickAll();
   $('#view-title').textContent = scope.collection ? collectionNames.get(scope.collection) || 'Collection'
     : scope.folder ? scope.folder.split('/').pop()
-    : { favorites: 'Favoris', mine: 'Mes imports' }[view] || 'Explorer';
+    : { favorites: 'Favoris', mine: 'Mes imports', recent: 'Récents' }[view] || 'Explorer';
 }
 $('#more').onclick = guard(() => search(true));
 
@@ -379,6 +381,7 @@ function showView(name, keepScope) {
   view = name;
   if (name === 'favorites' && !keepScope) scope = { favorite: '1' };
   if (name === 'mine' && !keepScope) scope = { owner: 'me' };
+  if (name === 'recent' && !keepScope) scope = { recent: '1' };
   if (name === 'explore' && !keepScope) scope = {};
   const searching = SEARCHING.includes(name);
   $('#view-search').hidden = !searching;
@@ -541,6 +544,7 @@ function draggableFile(el, s, list) {
     if (native && !e.target.closest('button,a,input,select')) guard(() => sendNative('prepare', list()))();
   });
   el.addEventListener('dragstart', (e) => {
+    list().forEach(noteRecent);
     if (native) {
       e.preventDefault();
       guard(() => sendNative('drag', list()))();
@@ -616,6 +620,7 @@ window.LS_native = (m) => {
     $('#fl-folder').textContent = m.fl_folder;
     $('#fl-status').textContent = m.fl_installed ? m.fl_status : '';
   }
+  if (m.type === 'shell') showShell(m);
   if (m.type === 'library_picked') {
     $('#library-form').elements.namedItem('path').value = m.path;
     guard(() => setLibrary(m.path))();
@@ -676,6 +681,7 @@ function play(index) {
   if (current && current !== s && current.family === 'audio' && current.el) drawWave(current.el.querySelector('canvas'), current.peaks);
   deck.pause();
   current = s;
+  noteRecent(s);
   deck = midi ? scoreDeck : audio;
   $('#play').classList.remove('is-playing');
   $('#player').classList.toggle('score', midi);
@@ -706,7 +712,10 @@ function step(d) {
   play(i);
   items[i].el.scrollIntoView({ block: 'nearest' });
 }
-function toggleLoop() { audio.loop = scoreDeck.loop = $('#loop').classList.toggle('on'); }
+function toggleLoop() {
+  audio.loop = scoreDeck.loop = $('#loop').classList.toggle('on');
+  savePref('loop', audio.loop);
+}
 $('#play').onclick = togglePlay;
 $('#prev').onclick = () => step(-1);
 $('#next').onclick = () => step(1);
@@ -896,7 +905,7 @@ async function loadTree() {
   markScope();
 }
 function markScope() {
-  const searching = ['explore', 'favorites', 'mine'].includes(view);
+  const searching = SEARCHING.includes(view);
   $$('[data-folder]').forEach((b) => b.classList.toggle('active', searching && b.dataset.folder === scope.folder));
   $$('#imported [data-pack]').forEach((b) => b.classList.toggle('active', searching && b.dataset.pack === $('[data-f=pack]').value));
   $$('[data-collection]').forEach((b) => b.classList.toggle('active', searching && b.dataset.collection === scope.collection));
@@ -1084,8 +1093,11 @@ function sendPack(data) {
 const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
 function importSummary({ name, count, skipped, existing }) {
   if (!existing) return `Pack publié : ${plural(count, 'fichier')}`;
+  const added = plural(count, 'fichier ajouté', 'fichiers ajoutés');
+  // « skipped » vient du serveur après comparaison des contenus : sans lui, aucun doublon à annoncer.
+  if (!skipped) return count ? `${added} à « ${name} »` : `Aucun fichier ajouté à « ${name} »`;
   const present = `${skipped} déjà présent${skipped > 1 ? 's' : ''}`;
-  return count ? `« ${name} » existait déjà : ${plural(count, 'fichier ajouté', 'fichiers ajoutés')}, ${present}`
+  return count ? `« ${name} » existait déjà : ${added}, ${present}`
     : `« ${name} » existe déjà : rien à ajouter (${present})`;
 }
 
@@ -1096,15 +1108,13 @@ $('#upload-form').addEventListener('submit', guard(async (e) => {
   const data = new FormData(form);
   button.disabled = true;
   try {
-    // Seul ce qui manque au serveur est envoyé.
-    const { pack, send } = await api('/api/packs/check', 'POST',
+    const { pack, send, candidates } = await api('/api/packs/check', 'POST',
       { name: data.get('name'), visibility: data.get('visibility'), files: picked.map(([f, path]) => [path, f.size]) });
-    const list = pack ? send.map(([i, path]) => [picked[i][0], path]) : picked;
-    const skipped = picked.length - list.length;
+    const list = pack ? send.map((i) => picked[i]) : picked;
     if (pack) data.append('target', pack.id);
+    if (candidates) $('#picked').textContent = `Comparaison des contenus avec « ${pack.name} »…`;
     for (const [file, path] of list) data.append('files', file, path);
-    const body = list.length ? await sendPack(data) : { id: pack.id, name: pack.name, count: 0, skipped: 0, existing: true };
-    body.skipped += skipped;
+    const body = await sendPack(data);
     toast(importSummary(body));
     form.reset();
     picked = [];
@@ -1121,6 +1131,7 @@ $('#upload-form').addEventListener('submit', guard(async (e) => {
 async function loadSettings() {
   const s = await api('/api/status');
   $('#native-panel').hidden = !native;
+  loadShellPanel();
   if (native) window.ipc.postMessage(JSON.stringify({ cmd: 'config' }));
   $('#library-panel').hidden = !me.is_admin;
   $('#pick-library').hidden = !native;
@@ -1158,7 +1169,7 @@ async function watchScan() {
       await new Promise((r) => setTimeout(r, 800));
     }
     await Promise.all([loadTree(), loadFacets()]);
-    if (worked && ['explore', 'favorites', 'mine'].includes(view) && !selected.size) await search();
+    if (worked && SEARCHING.includes(view) && !selected.size) await search();
     if (worked && view === 'artists' && !board.picked.size) await loadArtists();
     if (worked && view === 'home') await loadHome();
     if (worked && view === 'wanted') await loadWanted();
@@ -1198,8 +1209,8 @@ async function start() {
   applyFilters(initial);
   trail.list = [];
   trail.at = -1;
-  if (location.hash) showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : 'explore', true);
-  else showView('home');
+  if (location.hash) showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : initial.recent ? 'recent' : 'explore', true);
+  else showView(PREFS.start);
   watchScan();
 }
 // L'accueil vient d'un script chargé après celui-ci.

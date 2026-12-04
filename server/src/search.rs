@@ -35,6 +35,8 @@ pub struct Filter {
     pub owner: String,
     pub favorite: String,
     pub collection: String,
+    /// Identifiants séparés par des virgules : les fichiers écoutés récemment sur cet appareil.
+    pub ids: String,
     pub sort: String,
     pub dir: String,
     pub seed: String,
@@ -283,6 +285,14 @@ pub fn build(user: &User, f: &Filter) -> Sql {
              WHERE i.sample_id=s.id AND c.id=? AND (c.user_id=? OR c.shared=1))",
             [Value::from(id), Value::from(user.id)],
         );
+    }
+    if !f.ids.is_empty() {
+        let ids: Vec<Value> = f.ids.split(',').filter_map(|id| id.parse::<i64>().ok()).take(200).map(Value::from).collect();
+        if ids.is_empty() {
+            sql.add("0", []);
+        } else {
+            sql.add(format!("s.id IN ({})", vec!["?"; ids.len()].join(",")), ids);
+        }
     }
     sql
 }

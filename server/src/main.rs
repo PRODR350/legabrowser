@@ -143,6 +143,8 @@ fn router(app: Shared) -> Router {
         .route("/artists.js", asset!("artists.js", "text/javascript; charset=utf-8"))
         .route("/home.js", asset!("home.js", "text/javascript; charset=utf-8"))
         .route("/wanted.js", asset!("wanted.js", "text/javascript; charset=utf-8"))
+        .route("/settings.js", asset!("settings.js", "text/javascript; charset=utf-8"))
+        .route("/tools.js", asset!("tools.js", "text/javascript; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/health", get(|| async { "ok" }))

@@ -3,6 +3,7 @@
 
 mod files;
 mod fl;
+mod shell;
 mod sync;
 
 use files::{Config, RemoteFile};
@@ -26,6 +27,10 @@ struct Message {
     path: String,
     #[serde(default)]
     token: String,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    value: serde_json::Value,
 }
 
 enum UserEvent {
@@ -33,6 +38,9 @@ enum UserEvent {
     Drag(Vec<std::path::PathBuf>),
     Toast(String),
     Show,
+    Shell(shell::Action),
+    /// Le serveur injoignable au lancement (démarrage avec Windows) répond désormais.
+    Reconnect,
 }
 
 /// Fond de l'interface (--bg), peint avant que la page soit là.
@@ -66,6 +74,23 @@ fn left_button_down() -> bool {
 #[cfg(not(windows))]
 fn left_button_down() -> bool {
     true
+}
+
+/// Ouvre un lien déjà vérifié par `files::web_link` dans le navigateur par défaut.
+#[cfg(windows)]
+fn open_in_browser(link: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, target) = (wide("open"), wide(link));
+    let none = std::ptr::null();
+    // SAFETY : chaînes UTF-16 terminées par zéro, vivantes pendant l'appel ; le reste est facultatif.
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), none, none, SW_SHOWNORMAL) };
+    result as usize > 32
+}
+#[cfg(not(windows))]
+fn open_in_browser(_: &str) -> bool {
+    false
 }
 
 /// Bord et coins de la fenêtre sans barre système (Windows 11 ; ignoré ailleurs).
@@ -122,6 +147,39 @@ fn config_message(config: &Config) -> serde_json::Value {
     message
 }
 
+fn reveal(window: &Window, webview: &wry::WebView) {
+    if window.is_minimized() {
+        window.set_minimized(false);
+    }
+    window.set_visible(true);
+    window.set_focus();
+    let _ = webview.focus();
+    let _ = webview.evaluate_script("window.LS_summoned && window.LS_summoned()");
+}
+
+/// Range la fenêtre dans la zone de notification, ou la réduit faute d'icône.
+fn hide(window: &Window, webview: &wry::WebView, shell: &mut Option<shell::Shell>) {
+    let _ = webview.evaluate_script("window.LS_hidden && window.LS_hidden()");
+    match shell {
+        Some(shell) if shell.has_tray() => {
+            shell.persist(window);
+            window.set_visible(false);
+        }
+        _ => window.set_minimized(true),
+    }
+}
+
+/// État des boutons de la barre de titre et du panneau de réglages.
+fn shell_state(webview: &wry::WebView, shell: &Option<shell::Shell>) {
+    let Some(shell) = shell else { return };
+    let _ = webview.evaluate_script(&format!(
+        "window.LS_shell_state && window.LS_shell_state({},{});window.LS_native && window.LS_native({})",
+        shell.pinned(),
+        shell.mini(),
+        shell.describe()
+    ));
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -139,7 +197,16 @@ fn main() -> anyhow::Result<()> {
     // Lancé depuis le menu Tools de FL, qui ne passe pas d'argument : le nom de l'exécutable décide.
     let upload = flag("--upload")
         || std::env::current_exe().ok().is_some_and(|p| p.file_stem().is_some_and(|n| n.to_string_lossy().ends_with("Upload")));
-    if let Some(url) = args.iter().find_map(|u| files::origin(u)) {
+    let given = args.iter().find_map(|u| files::origin(u));
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    if !upload && given.is_none() {
+        let wake = proxy.clone();
+        if !shell::claim_instance(move || drop(wake.send_event(UserEvent::Shell(shell::Action::Reveal)))) {
+            return Ok(());
+        }
+    }
+    if let Some(url) = given {
         config.server_url = url;
     }
     let start_url = move |url: &str| if upload { format!("{url}/?upload") } else { url.to_string() };
@@ -147,19 +214,17 @@ fn main() -> anyhow::Result<()> {
         std::thread::spawn(|| sync::run());
     }
 
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
     let (title, size) = if upload {
         ("LegaBrowser – Envoyer", LogicalSize::new(760.0, 820.0))
     } else {
-        ("LegaBrowser", LogicalSize::new(1400.0, 880.0))
+        ("LegaBrowser", LogicalSize::new(shell::NORMAL_SIZE.0, shell::NORMAL_SIZE.1))
     };
     let builder = WindowBuilder::new()
         .with_title(title)
         .with_decorations(false)
         .with_window_icon(Icon::from_rgba(include_bytes!("../assets/lega64.rgba").to_vec(), 64, 64).ok())
         .with_inner_size(size)
-        .with_min_inner_size(LogicalSize::new(760.0, 560.0))
+        .with_min_inner_size(LogicalSize::new(shell::NORMAL_MIN.0, shell::NORMAL_MIN.1))
         .with_background_color(BACKGROUND)
         // Montrée une fois la page chargée : la webview est blanche tant qu'elle démarre.
         .with_visible(false);
@@ -168,14 +233,24 @@ fn main() -> anyhow::Result<()> {
     let builder = tao::platform::windows::WindowBuilderExtWindows::with_undecorated_shadow(builder, true);
     let window = builder.build(&event_loop)?;
     dark_frame(&window);
+    let mut shell = (!upload).then(|| {
+        let actions = std::sync::Mutex::new(proxy.clone());
+        shell::Shell::new(&window, move |action| {
+            let _ = actions.lock().unwrap().send_event(UserEvent::Shell(action));
+        })
+    });
+    // Au démarrage de Windows, la fenêtre attend dans la zone de notification.
+    let mut pending_show = !(flag("--hidden") && shell.as_ref().is_some_and(shell::Shell::has_tray));
 
     // Partagés avec les gestionnaires de la webview : origine autorisée et page d'attente affichée.
     let allowed = Arc::new(std::sync::Mutex::new(config.server_url.clone()));
     let in_setup = Arc::new(AtomicBool::new(!files::reachable(&config.server_url)));
+    let mut unreachable = in_setup.load(SeqCst);
+    let flags = if shell.is_some() { " window.LS_SHELL = true;" } else { "" };
 
     let mut context = WebContext::new(Some(files::app_cache().join("webview")));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_initialization_script("window.LS_DESKTOP = true;")
+        .with_initialization_script(&format!("window.LS_DESKTOP = true; window.LS_OPEN_LINK = true;{flags}"))
         .with_initialization_script(include_str!("titlebar.js"))
         .with_ipc_handler({
             let (allowed, in_setup, proxy) = (allowed.clone(), in_setup.clone(), proxy.clone());
@@ -230,22 +305,87 @@ fn main() -> anyhow::Result<()> {
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                if shell.as_ref().is_some_and(shell::Shell::closes_to_tray) {
+                    hide(&window, &webview, &mut shell);
+                } else {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::LoopDestroyed => {
+                if let Some(shell) = &mut shell {
+                    shell.quit(&window);
+                }
+            }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } if window.is_maximized() != maximized => {
                 maximized = !maximized;
                 frame(&webview, maximized);
             }
             // Envoyé à chaque page chargée : la nouvelle page ne connaît pas encore l'état de la fenêtre.
             Event::UserEvent(UserEvent::Show) => {
-                if !window.is_visible() {
+                if std::mem::take(&mut pending_show) {
                     window.set_visible(true);
                     window.set_focus();
                 }
                 frame(&webview, maximized);
+                shell_state(&webview, &shell);
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd == "win:pin" || msg.cmd == "win:mini" => {
+                let action = if msg.cmd == "win:pin" { shell::Action::Pin } else { shell::Action::Mini };
+                let _ = proxy.send_event(UserEvent::Shell(action));
             }
             Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd.starts_with("win:") => {
                 if window_command(&window, &msg.cmd["win:".len()..]) {
-                    *flow = ControlFlow::Exit;
+                    if shell.as_ref().is_some_and(shell::Shell::closes_to_tray) {
+                        hide(&window, &webview, &mut shell);
+                    } else {
+                        *flow = ControlFlow::Exit;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::Shell(action)) => {
+                use shell::Action;
+                let shown = window.is_visible() && !window.is_minimized();
+                let summon = match action {
+                    Action::Hotkey => !(shown && shell::in_front(&window)),
+                    Action::Click => !shown,
+                    Action::Reveal => true,
+                    Action::Mini | Action::Pin => {
+                        let Some(current) = &mut shell else { return };
+                        let done = if matches!(action, Action::Mini) {
+                            current.toggle_mini(&window)
+                        } else {
+                            current.toggle_pin(&window)
+                        };
+                        if let Err(e) = done {
+                            let _ = proxy.send_event(UserEvent::Toast(e));
+                        }
+                        if matches!(action, Action::Mini) {
+                            pending_show = false;
+                            reveal(&window, &webview);
+                        }
+                        shell_state(&webview, &shell);
+                        return;
+                    }
+                    Action::Quit => {
+                        *flow = ControlFlow::Exit;
+                        return;
+                    }
+                };
+                if !summon {
+                    hide(&window, &webview, &mut shell);
+                    return;
+                }
+                pending_show = false;
+                reveal(&window, &webview);
+                if unreachable && in_setup.load(SeqCst) {
+                    let url = config.server_url.clone();
+                    in_background(&proxy, move || Ok(files::reachable(&url).then_some(UserEvent::Reconnect)));
+                }
+            }
+            Event::UserEvent(UserEvent::Reconnect) => {
+                if std::mem::take(&mut unreachable) && in_setup.swap(false, SeqCst) {
+                    let _ = webview.load_url(&start_url(&config.server_url));
                 }
             }
             Event::UserEvent(UserEvent::Toast(message)) => {
@@ -355,7 +495,21 @@ fn main() -> anyhow::Result<()> {
                     let _ = std::fs::create_dir_all(&config.save_dir);
                     let _ = std::process::Command::new("explorer").arg(&config.save_dir).spawn();
                 }
+                "open_link" => {
+                    if !files::web_link(&msg.url).is_some_and(open_in_browser) {
+                        let _ = proxy.send_event(UserEvent::Toast("Impossible d’ouvrir ce lien".into()));
+                    }
+                }
+                "shell" => shell_state(&webview, &shell),
+                "shell_set" => {
+                    let Some(current) = &mut shell else { return };
+                    if let Err(e) = current.set(&window, &msg.key, &msg.value) {
+                        let _ = proxy.send_event(UserEvent::Toast(e));
+                    }
+                    shell_state(&webview, &shell);
+                }
                 "change_server" => {
+                    unreachable = false;
                     in_setup.store(true, SeqCst);
                     let _ = webview.load_html(&setup_page(&config.server_url));
                 }

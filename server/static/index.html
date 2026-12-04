@@ -44,6 +44,7 @@
       <button data-view="artists"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>Artistes</button>
       <h2>Bibliothèque</h2>
       <button data-view="favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>Favoris</button>
+      <button data-view="recent"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>Récents</button>
       <button data-view="mine"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Mes imports</button>
       <button data-view="wanted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></svg>Packs voulus</button>
       <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer</button>
@@ -106,6 +107,12 @@
           <div class="pair"><input data-f="bpm_min" type="number" min="20" max="400" placeholder="BPM min"><input data-f="bpm_max" type="number" min="20" max="400" placeholder="BPM max"></div>
           <label><input type="checkbox" data-f="bpm_double"> ½ / ×2</label>
         </div></details>
+        <details class="drop-filter" id="drop-project"><summary>Mon projet</summary><div class="menu">
+          <div class="pair"><select id="project-key" aria-label="Tonalité du projet"><option value="">Tonalité</option></select><select id="project-mode" aria-label="Mode du projet"><option value="min">Mineur</option><option value="maj">Majeur</option></select></div>
+          <label>Tempo à ± <input id="project-tolerance" type="number" min="0" max="40"> BPM</label>
+          <button type="button" id="fit-project" class="primary">Montrer ce qui colle</button>
+          <small class="dim">Le tempo du projet est celui du lecteur, en bas.</small>
+        </div></details>
         <select data-f="kind"><option value="">Loop / One-shot</option><option value="loop">Loops</option><option value="oneshot">One-shots</option></select>
         <select data-f="plugin"><option value="">VST / plugin</option></select>
         <button type="button" id="toggle-filters" title="Plus de filtres"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Filtres<i id="filter-count"></i></button>
@@ -128,6 +135,7 @@
         <div class="listbar">
           <span id="count"></span>
           <span class="grow"></span>
+          <button type="button" id="surprise" title="Un son au hasard (R)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h0M15 15h0M12 12h0M15 9h0M9 15h0"/></svg></button>
           <button type="button" id="shuffle" title="Mélanger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg></button>
           <select data-f="sort" title="Trier par">
             <option value="">Nom</option><option value="type">Type de fichier</option><option value="vst">VST / plugin</option>
@@ -179,7 +187,7 @@
         <textarea name="description" placeholder="Description" maxlength="2000"></textarea>
         <select name="visibility"><option value="shared">Partagé avec les utilisateurs</option><option value="private">Privé</option></select>
         <label class="check"><input type="checkbox" name="keep_zip" value="1"> Partager les ZIP et RAR tels quels, sans les décompresser</label>
-        <p class="dim">Un pack déjà présent n’est pas envoyé une seconde fois : seuls ses fichiers manquants sont ajoutés. Les ZIP et RAR sont décompressés, sauf un ZIP de projet FL (un seul .flp), qui reste entier.</p>
+        <p class="dim">Pour un pack déjà présent, les fichiers sont envoyés puis comparés par leur contenu : seuls les nouveaux sont ajoutés, sans écraser les originaux. Les ZIP et RAR sont décompressés, sauf un ZIP de projet FL (un seul .flp), qui reste entier.</p>
         <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici des fichiers, des dossiers, des ZIP ou des RAR</b><small>Samples · presets et banques VST · MIDI et partitions · projets FLP / ALS · ZIP, RAR, 7z · images de couverture</small></div>
         <div class="row">
           <label class="button">Choisir des fichiers<input id="pick-files" type="file" multiple hidden></label>
@@ -198,6 +206,19 @@
         <p>Tous les samples de la bibliothèque viennent de ce dossier et de ses sous-dossiers ; le premier niveau forme les packs. Avec Docker, c'est le chemin vu dans le conteneur (par défaut <code>/library</code>).</p>
         <form id="library-form" class="row"><input name="path" required placeholder="D:\Samples"><button type="button" id="pick-library" hidden>Parcourir…</button><button type="submit" class="primary">Utiliser ce dossier</button></form>
       </div>
+      <div class="panel" id="shell-panel" hidden>
+        <h3>Toujours sous la main</h3>
+        <p>Un raccourci affiche ou masque LegaBrowser depuis n’importe quel programme, FL Studio compris.</p>
+        <div class="row"><code id="hotkey"></code><button type="button" id="hotkey-set">Changer</button><button type="button" id="hotkey-off">Désactiver</button></div>
+        <p id="hotkey-error" class="error"></p>
+        <p id="no-tray" class="error" hidden>L’icône de la zone de notification n’a pas pu être créée.</p>
+        <label class="check"><input type="checkbox" data-shell="close_to_tray"> Fermer la fenêtre la garde dans la zone de notification</label>
+        <label class="check"><input type="checkbox" data-shell="autostart"> Démarrer avec Windows, sans ouvrir la fenêtre</label>
+        <label class="check"><input type="checkbox" data-shell="always_on_top"> Fenêtre toujours au premier plan</label>
+        <label class="check"><input type="checkbox" data-shell="mini"> Mini lecteur, à poser à côté du DAW (M)</label>
+        <label class="check"><input type="checkbox" data-shell="mini_on_top"> Mini lecteur toujours au premier plan</label>
+      </div>
+      <p id="shell-hint" class="dim" hidden>Raccourci global, zone de notification et mini lecteur sont dans l’application Windows à jour.</p>
       <div class="panel" id="native-panel" hidden>
         <h3>Application Windows</h3>
         <p>Dossier des samples vu depuis ce PC : relié tout seul quand le serveur tourne ici, à choisir à la main pour un serveur distant. Le glisser-déposer utilise alors les fichiers d'origine.</p>
@@ -212,6 +233,16 @@
         <p id="fl-status"></p>
       </div>
       <div class="panel">
+        <h3>Apparence</h3>
+        <div class="row"><span class="dim">Couleur</span><div id="accents"></div></div>
+        <label class="check"><input type="checkbox" data-pref="compact"> Liste compacte : plus de fichiers à l’écran</label>
+        <h3>Écoute et démarrage</h3>
+        <label class="check"><input type="checkbox" data-pref="clickPlay"> Écouter dès le clic sur un fichier</label>
+        <label class="check"><input type="checkbox" data-pref="autoNext"> Enchaîner : passer au fichier suivant à la fin de l’écoute (sans la boucle)</label>
+        <label class="check"><input type="checkbox" data-pref="summonSearch"> Placer le curseur dans la recherche quand le raccourci ouvre la fenêtre</label>
+        <div class="row"><span class="dim">Ouvrir sur</span><select data-pref="start" aria-label="Page d’ouverture"><option value="home">Accueil</option><option value="explore">Explorer</option><option value="favorites">Favoris</option><option value="recent">Récents</option></select><button type="button" id="show-shortcuts">Raccourcis clavier (?)</button></div>
+      </div>
+      <div class="panel">
         <h3>Analyse</h3>
         <p id="library-state"></p>
         <button id="rescan">Rescanner le dossier</button>
@@ -221,7 +252,6 @@
         <p>Dans l'application Windows, glisse un sample (ou une sélection avec Ctrl / Maj) sur la Playlist, le Channel Rack ou le Piano roll.</p>
         <p>Envoyer sans quitter FL : <b>Tools › LegaBrowser - Envoyer un fichier</b>, ou enregistre / exporte dans « À envoyer ».</p>
         <p>Pour voir le dossier de sauvegarde dans FL : <b>Options › File settings › Browser extra search folders</b>.</p>
-        <p>Raccourcis : Espace lecture, ↑ ↓ sample précédent / suivant, F favori, L boucle.</p>
       </div>
     </section>
   </main>
@@ -235,7 +265,7 @@
     <select id="instrument" title="Son de la pré-écoute MIDI"></select>
     <span id="time">0:00</span><canvas id="big-wave" width="800" height="44"></canvas><span id="length">0:00</span>
     <label><input type="checkbox" id="sync"> caler à</label>
-    <input id="project-bpm" type="number" min="40" max="300" value="130"><span>BPM</span>
+    <input id="project-bpm" type="number" min="40" max="300" value="130"><button type="button" id="tap" title="Tap tempo : clique en rythme (T)">Tap</button><span>BPM</span>
     <svg viewBox="0 0 24 24" class="vol" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg><input id="volume" type="range" min="0" max="1" step="0.01" value="0.8">
   </footer>
 </div>
@@ -255,5 +285,7 @@
 <script src="/artists.js"></script>
 <script src="/home.js"></script>
 <script src="/wanted.js"></script>
+<script src="/settings.js"></script>
+<script src="/tools.js"></script>
 </body>
 </html>

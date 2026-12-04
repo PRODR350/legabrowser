@@ -345,7 +345,8 @@ pub struct Probe {
     files: Vec<(String, u64)>,
 }
 
-/// Avant d'envoyer : le pack existe-t-il, et quels fichiers lui manquent ?
+/// Avant d'envoyer : le pack ressemble-t-il à un pack présent ? Chemin et taille ne désignent que
+/// des candidats : tout part à l'envoi, où seul le contenu décide d'un doublon.
 pub async fn check(State(app): State<Shared>, user: User, Json(probe): Json<Probe>) -> Res<Json<serde_json::Value>> {
     if probe.files.len() > MAX_ENTRIES {
         return Err(bad("Trop de fichiers"));
@@ -364,27 +365,10 @@ pub async fn check(State(app): State<Shared>, user: User, Json(probe): Json<Prob
     let found = dedup::find(&packs, user.id, probe.name.trim(), &incoming, None);
     let Some(best) = found.first() else { return Ok(Json(serde_json::json!({ "pack": null }))) };
     let matched = dedup::pair(&incoming, &found, |i, e| dedup::alike_path(&incoming[i].0, &e.inner));
-    let target = dedup::target(&found, user.id, probe.visibility == "private");
-    let pack = target.unwrap_or(best);
-    let pairs: Vec<(&str, &str)> = incoming
-        .iter()
-        .zip(&matched)
-        .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
-        .collect();
-    let mut matched = matched.iter();
-    // Les images partent toujours : seul leur contenu dit si le pack les a déjà.
-    let send: Vec<(usize, String)> = files
-        .iter()
-        .filter(|f| !scan::is_indexed(FsPath::new(&f.1)) || matched.next().is_some_and(Option::is_none))
-        .map(|f| {
-            let path = match target {
-                Some(t) => dedup::place(&f.1, probe.name.trim(), t, &pairs),
-                None => f.1.clone(),
-            };
-            (f.0, path)
-        })
-        .collect();
-    Ok(Json(serde_json::json!({ "pack": { "id": pack.id, "name": pack.name }, "send": send })))
+    let pack = dedup::target(&found, user.id, probe.visibility == "private").unwrap_or(best);
+    let send: Vec<usize> = files.iter().map(|f| f.0).collect();
+    let candidates = matched.iter().flatten().count();
+    Ok(Json(serde_json::json!({ "pack": { "id": pack.id, "name": pack.name }, "send": send, "candidates": candidates })))
 }
 
 fn editable(app: &Shared, user: &User, id: i64) -> Res<(String, String)> {
@@ -561,5 +545,116 @@ mod tests {
         assert_eq!(clean_path("../../etc/passwd"), None);
         assert_eq!(clean_path("/abs/kick.wav"), Some(PathBuf::from("abs").join("kick.wav")));
         assert_eq!(clean_path("C:\\x\\CON.wav"), Some(PathBuf::from("C_").join("x").join("_CON.wav")));
+    }
+
+    fn wav(level: i16) -> Vec<u8> {
+        let spec = hound::WavSpec { channels: 1, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(&mut out, spec).unwrap();
+        for i in 0..4410 {
+            writer.write_sample(if i % 100 < 50 { level } else { -level }).unwrap();
+        }
+        writer.finalize().unwrap();
+        out.into_inner()
+    }
+
+    async fn call(app: &Shared, cookie: &str, method: &str, uri: &str, kind: &str, body: Vec<u8>) -> (header::HeaderMap, Vec<u8>) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, kind)
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(crate::router(app.clone()), request).await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec();
+        assert!(status.is_success(), "{method} {uri} : {status} {}", String::from_utf8_lossy(&body));
+        (headers, body)
+    }
+
+    async fn json(app: &Shared, cookie: &str, method: &str, uri: &str, body: serde_json::Value) -> serde_json::Value {
+        let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
+        serde_json::from_slice(&call(app, cookie, method, uri, "application/json", body).await.1).unwrap()
+    }
+
+    /// Ce que fait la page d'import : précontrôle, puis envoi de ce qu'il demande.
+    async fn web_import(app: &Shared, cookie: &str, path: &str, data: &[u8]) -> (serde_json::Value, serde_json::Value) {
+        let probe = serde_json::json!({ "name": "Kit", "visibility": "shared", "files": [[path, data.len()]] });
+        let checked = json(app, cookie, "POST", "/api/packs/check", probe).await;
+        let asked = checked["send"].as_array().map_or(vec![0], |s| s.iter().filter_map(|i| i.as_u64()).collect());
+        let mut fields = vec![("name", "Kit".to_string()), ("visibility", "shared".to_string())];
+        if let Some(id) = checked["pack"]["id"].as_i64() {
+            fields.push(("target", id.to_string()));
+        }
+        let mut body = Vec::new();
+        for (name, value) in fields {
+            write!(body, "--LS\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").unwrap();
+        }
+        for _ in asked {
+            write!(body, "--LS\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{path}\"\r\n\r\n").unwrap();
+            body.extend_from_slice(data);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"--LS--\r\n");
+        let published = call(app, cookie, "POST", "/api/packs", "multipart/form-data; boundary=LS", body).await.1;
+        (checked, serde_json::from_slice(&published).unwrap())
+    }
+
+    /// Les fichiers du pack tels qu'on les télécharge, dans l'ordre de leur import.
+    async fn contents(app: &Shared, cookie: &str, pack: i64) -> Vec<Vec<u8>> {
+        let found = json(app, cookie, "GET", &format!("/api/samples?pack={pack}"), serde_json::Value::Null).await;
+        let mut ids: Vec<i64> = found["items"].as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect();
+        ids.sort_unstable();
+        let mut out = Vec::new();
+        for id in ids {
+            out.push(call(app, cookie, "GET", &format!("/api/samples/{id}/download"), "", Vec::new()).await.1);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn web_import_compares_content_before_calling_it_a_duplicate() {
+        let dir = std::env::temp_dir().join(format!("legabrowser-import-{}", random_token()));
+        for sub in ["data/uploads", "data/tmp", "data/preview", "library"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let cfg = crate::Config {
+            library_dir: dir.join("library"),
+            data_dir: dir.join("data"),
+            allow_registration: true,
+            secure_cookie: false,
+            max_upload: 1 << 20,
+        };
+        let db = db::open(&cfg.data_dir.join("legasplice.db")).unwrap();
+        let app: Shared = std::sync::Arc::new(crate::App { cfg, db: db.into(), scan: Default::default(), tickets: Default::default() });
+        let account = serde_json::json!({ "username": "tester", "password": random_token() });
+        let (headers, _) = call(&app, "", "POST", "/api/auth/register", "application/json", account.to_string().into_bytes()).await;
+        let cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+
+        let (first, second) = (wav(1000), wav(2000));
+        assert_eq!(first.len(), second.len());
+        assert_ne!(first, second);
+        let path = "Kit/Kicks/kick.wav";
+
+        let (_, published) = web_import(&app, &cookie, path, &first).await;
+        assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(1), Some(0)));
+        let pack = published["id"].as_i64().unwrap();
+
+        let (checked, published) = web_import(&app, &cookie, path, &second).await;
+        assert_eq!(checked["candidates"].as_u64(), Some(1));
+        assert_eq!(published["id"].as_i64(), Some(pack));
+        assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(1), Some(0)));
+        assert_eq!(contents(&app, &cookie, pack).await, [first.clone(), second.clone()]);
+
+        let (_, published) = web_import(&app, &cookie, path, &second).await;
+        assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(0), Some(1)));
+        assert_eq!(contents(&app, &cookie, pack).await, [first, second]);
+
+        while app.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

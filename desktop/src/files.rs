@@ -82,6 +82,13 @@ pub fn origin(url: &str) -> Option<String> {
     ((scheme == "http" || scheme == "https") && valid).then(|| format!("{scheme}://{host}"))
 }
 
+/// Lien d'une page web, qu'on peut confier au navigateur. Tout autre texte pourrait faire lancer un
+/// programme par le système.
+pub fn web_link(url: &str) -> Option<&str> {
+    let plain = url.len() <= 2000 && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    (plain && origin(url).is_some()).then_some(url)
+}
+
 /// Agent partagé : réutilise les connexions et essaie IPv4 d'abord, car sous Windows
 /// un « localhost » résolu en ::1 sans écoute coûte environ 2 s avant chaque glisser.
 pub fn agent() -> &'static ureq::Agent {

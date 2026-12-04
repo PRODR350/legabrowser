@@ -3,6 +3,14 @@
   const send = cmd => window.ipc.postMessage(JSON.stringify({ cmd }));
   let maximized = false;
   window.LS_frame = value => { maximized = value; document.documentElement.classList.toggle('ls-max', value); };
+  let pinned = false, mini = false;
+  window.LS_shell_state = (onTop, compact) => {
+    pinned = onTop;
+    mini = compact;
+    const root = document.documentElement.classList;
+    root.toggle('ls-pinned', onTop);
+    root.toggle('ls-mini', compact);
+  };
 
   const css = `
 .ls-zone{position:fixed;top:0;z-index:2147483000;user-select:none;app-region:drag;-webkit-app-region:drag}
@@ -17,9 +25,17 @@ body:not(.upload-only) #app>aside>h1{app-region:drag;-webkit-app-region:drag;use
 #ls-win button.ls-close:hover{background:#e5484d;color:#fff}
 #ls-win svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
 #ls-win .ls-restore,.ls-max #ls-win .ls-maximize{display:none}
+#ls-win .ls-shell{display:none}
+.ls-shell-on #ls-win .ls-shell{display:grid}
+html.ls-shell-on:not(.ls-mini) body:has(#ls-win) #topbar{padding-right:242px}
+@media(max-width:1300px){html.ls-shell-on:not(.ls-mini) body:has(#ls-win) #topbar{grid-template-columns:auto minmax(0,1fr) auto;gap:10px}}
+.ls-pinned #ls-win [data-cmd="win:pin"],.ls-mini #ls-win [data-cmd="win:mini"]{color:#34d9ae}
+.ls-mini #ls-win button{width:38px}
+.ls-mini #ls-win [data-cmd="win:max"]{display:none}
 .ls-max #ls-win .ls-restore{display:block}
 .ls-edge{position:fixed;top:0;z-index:2147483002;app-region:no-drag;-webkit-app-region:no-drag}
 #ls-n{left:8px;right:138px;height:4px;cursor:ns-resize}
+.ls-shell-on #ls-n{right:230px}
 #ls-nw{left:0;width:8px;height:8px;cursor:nwse-resize}
 #ls-ne{right:0;width:5px;height:5px;cursor:nesw-resize}
 .ls-max .ls-edge{display:none}`;
@@ -33,6 +49,8 @@ body:not(.upload-only) #app>aside>h1{app-region:drag;-webkit-app-region:drag;use
     const bar = document.createElement('div');
     bar.innerHTML = `<div class="ls-zone" id="ls-cap"></div><div class="ls-zone" id="ls-drag"></div>
 <div id="ls-win">
+<button type="button" tabindex="-1" class="ls-shell" data-cmd="win:pin" title="Toujours au premier plan">${icon('<path d="M3 .5h4M3.5.5v4L2 6.5h6L6.5 4.5v-4M5 6.5v3"/>')}</button>
+<button type="button" tabindex="-1" class="ls-shell" data-cmd="win:mini" title="Mini lecteur">${icon('<rect x=".5" y="1.5" width="9" height="7" rx="1.5"/><path d="M5 5h3v2H5z"/>')}</button>
 <button type="button" tabindex="-1" data-cmd="win:min" title="Réduire">${icon('<path d="M0 5.5h10"/>')}</button>
 <button type="button" tabindex="-1" data-cmd="win:max" title="Agrandir ou restaurer">${icon('<rect x=".5" y=".5" width="9" height="9" rx="1.5"/>', 'ls-maximize')}${icon('<rect x=".5" y="2.5" width="7" height="7" rx="1.5"/><path d="M2.5 2.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/>', 'ls-restore')}</button>
 <button type="button" tabindex="-1" data-cmd="win:close" class="ls-close" title="Fermer">${icon('<path d="m.5.5 9 9m0-9-9 9"/>')}</button>
@@ -45,7 +63,9 @@ body:not(.upload-only) #app>aside>h1{app-region:drag;-webkit-app-region:drag;use
     for (const zone of document.querySelectorAll('.ls-zone')) {
       zone.onmousedown = e => { if (e.button === 0) { e.preventDefault(); send(e.detail > 1 ? 'win:max' : 'win:drag'); } };
     }
+    document.documentElement.classList.toggle('ls-shell-on', Boolean(window.LS_SHELL));
     window.LS_frame(maximized);
+    window.LS_shell_state(pinned, mini);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build);
   else build();
