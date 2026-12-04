@@ -1,0 +1,53 @@
+name: Installeur Windows
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag existant à publier (ex. v0.3.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Construire l'application
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p legasplice-desktop --target x86_64-pc-windows-msvc
+
+      - name: Construire l'installeur
+        shell: pwsh
+        run: |
+          $find = { Get-Item "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue }
+          if (-not (& $find)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          $iscc = & $find
+          if (-not $iscc) { throw "Inno Setup 6 introuvable" }
+          & $iscc.FullName "/DAppVersion=$($env:TAG.TrimStart('v'))" installer\legasplice.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Joindre l'installeur à la release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          $setup = "target\installer\LegaBrowser-Setup-$version.exe"
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE) {
+            gh release create $env:TAG $setup --verify-tag --title "LegaBrowser $version" --notes "Application Windows : télécharger ``LegaBrowser-Setup-$version.exe``. L'installeur n'est pas signé : si Windows SmartScreen s'affiche, « Informations complémentaires » puis « Exécuter quand même ». Serveur : image ``ghcr.io/prodr350/legabrowser:$version``."
+          } else {
+            gh release upload $env:TAG $setup --clobber
+          }
+          exit $LASTEXITCODE

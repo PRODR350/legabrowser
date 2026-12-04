@@ -1,9 +1,14 @@
 ; Installeur de l'application Windows. Construction : voir README.
+; La publication GitHub passe la version du tag : ISCC /DAppVersion=x.y.z
+#ifndef AppVersion
+  #define AppVersion "0.3.0"
+#endif
+
 [Setup]
 ; Même identifiant qu'au temps de « LegaSplice » : l'installeur met cette version à jour.
 AppId={{6E0B7C4A-2F6D-4C59-9B0E-8A1D3F52C7E4}
 AppName=LegaBrowser
-AppVersion=0.3.0
+AppVersion={#AppVersion}
 DefaultDirName={autopf}\LegaBrowser
 DefaultGroupName=LegaBrowser
 DisableProgramGroupPage=yes
@@ -11,7 +16,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\target\installer
-OutputBaseFilename=LegaBrowser-Setup-0.3.0
+OutputBaseFilename=LegaBrowser-Setup-{#AppVersion}
 SetupIconFile=..\desktop\assets\lega.ico
 UninstallDisplayIcon={app}\LegaBrowser.exe
 Compression=lzma2

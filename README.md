@@ -89,7 +89,7 @@ Installer ensuite LegaBrowser depuis la boutique.
 git tag v0.3.1 && git push origin v0.3.1
 ```
 
-GitHub construit l'image, inscrit la version dans `Apps/LegaBrowser/docker-compose.yml` et republie la boutique. Faire `git pull` avant le commit suivant.
+GitHub construit l'image, inscrit la version dans `Apps/LegaBrowser/docker-compose.yml`, republie la boutique et joint l'installeur Windows à la release. Faire `git pull` avant le commit suivant.
 
 ## Démarrer sans Docker
 
@@ -100,6 +100,8 @@ $env:LS_LIBRARY_DIR = "D:\Samples"; cargo run --release -p legasplice-server
 ```
 
 ## Application Windows (glisser-déposer)
+
+Installeur prêt à l'emploi : [dernière release](https://github.com/PRODR350/legabrowser/releases/latest), fichier `LegaBrowser-Setup-x.y.z.exe`. Il n'est pas signé : si Windows SmartScreen s'affiche, « Informations complémentaires » puis « Exécuter quand même ». Pour la construire soi-même :
 
 ```powershell
 cargo build --release -p legasplice-desktop
