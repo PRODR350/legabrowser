@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS collection_items(
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
   sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
   added_at INTEGER NOT NULL, PRIMARY KEY(collection_id, sample_id));
+CREATE TABLE IF NOT EXISTS project_meta(
+  sample_id INTEGER PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE,
+  artist TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS saved_searches(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL, query TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -63,6 +67,7 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         ("samples", "plugins_src", "TEXT"),
         ("samples", "info", "TEXT NOT NULL DEFAULT ''"),
         ("packs", "cover", "TEXT NOT NULL DEFAULT ''"),
+        ("samples", "artist", "TEXT NOT NULL DEFAULT ''"),
     ] {
         let present: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -71,6 +76,10 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         )?;
         if !present {
             c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])?;
+            if column == "artist" {
+                // Les projets déjà indexés sont relus pour récupérer leur auteur.
+                c.execute("UPDATE samples SET status=0 WHERE family='project'", [])?;
+            }
         }
     }
     c.execute("CREATE INDEX IF NOT EXISTS samples_family ON samples(family)", [])?;

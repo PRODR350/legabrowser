@@ -69,6 +69,8 @@ pub struct Info {
     pub duration: Option<f64>,
     pub plugins: Vec<String>,
     pub detail: String,
+    /// Auteur inscrit dans un projet.
+    pub artist: String,
 }
 
 fn by_ext(ext: &str) -> Option<&'static str> {
@@ -300,6 +302,7 @@ fn fl(d: &[u8], ext: &str) -> Info {
         p += len;
         match id {
             199 => version = ascii(data),
+            207 if ext == "flp" => info.artist = utf16(data),
             156 => info.bpm = le32(data, 0).map(|v| f64::from(v) / 1000.0),
             66 if info.bpm.is_none() => info.bpm = Some(f64::from(u16::from_le_bytes([data[0], data[1]]))),
             201 => {
@@ -641,7 +644,7 @@ mod tests {
         let text = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
         let mut events = vec![156u8];
         events.extend(140_000u32.to_le_bytes());
-        for (id, data) in [(201u8, text("Fruity Wrapper")), (213, wrapper), (201, text("Fruity Limiter"))] {
+        for (id, data) in [(207u8, text("Nova")), (201, text("Fruity Wrapper")), (213, wrapper), (201, text("Fruity Limiter"))] {
             events.push(id);
             events.push(data.len() as u8);
             events.extend(data);
@@ -652,6 +655,7 @@ mod tests {
         let i = fl(&d, "flp");
         assert_eq!(i.bpm, Some(140.0));
         assert_eq!(i.plugins, ["Serum", "Fruity Limiter"]);
+        assert_eq!(i.artist, "Nova");
         fl(&d[..d.len() - 3], "flp");
     }
 }

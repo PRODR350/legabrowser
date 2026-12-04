@@ -28,14 +28,17 @@
       <button data-view="favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>Favoris</button>
       <button data-view="mine"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Mes imports</button>
       <button data-view="packs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>Packs</button>
+      <button data-view="artists"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>Artistes</button>
       <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer</button>
       <button data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>Réglages</button>
     </nav>
     <h2>Dossier principal</h2>
     <div class="seg"><button type="button" data-tree="">Tout</button><button type="button" data-tree="audio">Samples</button><button type="button" data-tree="preset">Presets</button></div>
-    <div id="tree"></div>
-    <h2 id="imported-title" hidden>Packs importés</h2>
-    <div id="imported"></div>
+    <div id="library">
+      <div id="tree"></div>
+      <h2 id="imported-title" hidden>Packs importés</h2>
+      <div id="imported"></div>
+    </div>
     <h2>Collections <button class="mini" id="new-collection" title="Nouvelle collection">+</button></h2>
     <div id="collections"></div>
     <h2>Recherches enregistrées</h2>
@@ -97,6 +100,24 @@
     </section>
 
     <section id="view-packs" hidden><h2>Packs</h2><div id="packs" class="cards"></div></section>
+
+    <section id="view-artists" hidden>
+      <h2>Artistes</h2>
+      <div class="artist-tools">
+        <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="artist-q" type="search" placeholder="Rechercher un artiste, un projet, un pack…" autocomplete="off"></div>
+        <select id="artist-sort" title="Ordre des projets"><option value="date">Plus récents</option><option value="name">Nom</option><option value="bpm">BPM</option></select>
+      </div>
+      <div class="artist-filters"><div class="types" id="artist-states" role="tablist" aria-label="État des projets"></div><span id="artist-count" class="dim"></span></div>
+      <div id="artist-bulk" hidden>
+        <b id="bulk-count"></b>
+        <input id="bulk-artist" list="artist-names" placeholder="Artiste…" maxlength="80" autocomplete="off">
+        <button type="button" id="bulk-assign" class="primary">Attribuer</button>
+        <select id="bulk-state" aria-label="Changer l’état"></select>
+        <button type="button" id="bulk-clear">Désélectionner</button>
+      </div>
+      <datalist id="artist-names"></datalist>
+      <div id="artists"></div>
+    </section>
 
     <section id="view-import" hidden>
       <h2>Importer un pack</h2>
@@ -179,5 +200,6 @@
 <audio id="audio"></audio>
 <script src="/midi.js"></script>
 <script src="/app.js"></script>
+<script src="/artists.js"></script>
 </body>
 </html>

@@ -133,8 +133,14 @@ nav button.active svg{color:var(--accent-hi)}
 .chev svg{width:13px;height:13px;stroke-width:2.4;transition:transform .2s var(--ease)}
 .chev.open svg{transform:rotate(90deg)}
 .children{padding-left:8px;margin-left:12px;border-left:1px solid var(--line)}
-#searches{margin-bottom:18px}
-.who{margin-top:auto;padding:12px 6px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--dim);font-weight:500}
+/* Seuls les dossiers défilent : navigation, collections, recherches et compte restent à l'écran.
+   Sur une fenêtre trop basse pour tout contenir, la barre entière redevient défilable. */
+aside>#library{flex:1 1 0;min-height:104px;overflow:auto;margin:0 -6px;padding:0 6px}
+#collections,#searches{max-height:min(96px,13vh);min-height:26px;overflow:auto}
+#library+h2{margin-top:6px;padding-top:12px;border-top:1px solid var(--line)}
+@media(max-height:960px){aside{padding-top:14px}aside>h1{padding-bottom:10px}aside nav button{padding-block:5px}aside h2{margin-block:10px 6px}#collections,#searches{max-height:min(66px,10vh)}}
+@media(max-height:800px) and (min-width:701px){aside>nav{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px}aside>nav button{padding-inline:7px;gap:6px;font-size:12px;white-space:nowrap;overflow:hidden}aside>#library{min-height:90px}}
+.who{margin-top:10px;padding:12px 6px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--dim);font-weight:500}
 #who{display:inline-flex;align-items:center;gap:9px;min-width:0;overflow:hidden;white-space:nowrap}
 #who::before{content:attr(data-initial);flex-shrink:0;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;color:#fff;background:linear-gradient(135deg,var(--accent),var(--accent-2))}
 .who .mini{padding:4px 10px;background:var(--surface);border-color:var(--line-2)}
@@ -401,6 +407,39 @@ kbd{padding:2px 7px;border-radius:6px;border:1px solid var(--line-3);border-bott
 .palette-foot{display:flex;gap:16px;align-items:center;padding:10px 18px;border-top:1px solid var(--line-2);color:var(--faint);font-size:11.5px}
 .palette-foot span{display:inline-flex;gap:4px;align-items:center}
 .palette-foot .brand{margin-left:auto;font-weight:600;background:linear-gradient(90deg,var(--accent-hi),var(--accent-2));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+/* artistes */
+.artist-tools{display:flex;gap:8px}
+#artist-q{flex:1;min-width:0;padding:11px 14px 11px 42px;border-radius:14px;background:#14161dcc}
+.artist-filters{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+#artist-bulk{position:sticky;top:6px;z-index:4;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;padding:9px 12px;border-radius:14px;background:#1b1e28f2;backdrop-filter:blur(12px);border:1px solid var(--accent-line);box-shadow:var(--shadow)}
+#artist-bulk input{flex:1;min-width:140px;max-width:280px}
+#bulk-clear{margin-left:auto}
+.s-wip{--state:#ffc65c}.s-done{--state:#34d9ae}.s-paused{--state:#9298aa}.s-todo{--state:#9d84ff}
+.artist{margin-bottom:8px;border-radius:14px;background:#14161d99;border:1px solid var(--line)}
+.artist[open]{border-color:var(--line-2)}
+.artist summary{display:flex;align-items:center;gap:12px;padding:10px 14px;cursor:pointer;user-select:none;list-style:none}
+.artist summary::-webkit-details-marker{display:none}
+.artist summary::after{content:"";flex-shrink:0;width:7px;height:7px;border:solid var(--faint);border-width:0 1.8px 1.8px 0;transform:rotate(-45deg);transition:transform .2s var(--ease)}
+.artist[open] summary::after{transform:rotate(45deg)}
+.artist summary b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.avatar{flex-shrink:0;width:34px;height:34px;display:grid;place-items:center;border-radius:50%;font-weight:700;color:#fff;background:linear-gradient(135deg,hsl(var(--hue) 70% 55%),hsl(calc(var(--hue) + 60) 65% 40%))}
+.avatar.unknown{background:var(--surface-2);color:var(--faint);border:1px dashed var(--line-3)}
+.tally{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:flex-end;margin-left:auto}
+.pill{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:11.5px;white-space:nowrap;color:var(--state);background:color-mix(in srgb,var(--state) 13%,transparent)}
+.artist summary .mini{background:none;border:0;color:var(--faint);padding:5px}
+.artist summary .mini:hover{color:var(--text);background:var(--hover)}
+.artist-body{padding:0 8px 8px}
+.state-head{display:flex;gap:9px;align-items:center;padding:10px 10px 5px;font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--state);border-bottom:1px solid var(--line);margin-bottom:3px}
+.state-head small{color:var(--faint)}
+.project{display:grid;grid-template-columns:16px minmax(0,1fr) 78px 76px 172px 100px;gap:11px;align-items:center;padding:6px 10px;border:1px solid transparent;border-radius:11px;cursor:grab;user-select:none}
+.project:hover{background:var(--surface-2)}
+.project.selected{background:linear-gradient(90deg,#8b6cff24,#8b6cff0a);border-color:#8b6cff40}
+.project .title,.project .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.project .bpm,.project .date{white-space:nowrap;font-size:12px}
+select.state{width:100%;padding:5px 10px;font-size:12px;color:var(--state);border-color:color-mix(in srgb,var(--state) 35%,transparent);background:color-mix(in srgb,var(--state) 9%,transparent)}
+.project:hover .actions,.project.selected .actions{opacity:1}
+@media(max-width:1100px){.project{grid-template-columns:16px minmax(0,1fr) 150px 100px}.project .bpm,.project .date,.tally{display:none}.artist summary .mini{margin-left:auto}}
+
 @media(max-width:1499px){.list-head,.sample{grid-template-columns:40px 120px minmax(150px,1fr) 100px 86px 84px 44px 48px 144px}.sample canvas{width:120px}.sample .chips,.h-tags{display:none}}
 @media(max-width:1279px){.list-head,.sample{grid-template-columns:40px minmax(130px,1fr) 100px 86px 84px 44px 144px}.sample canvas,.sample .file,.sample .dur,.h-wave,.h-dur{display:none}}
 @media(max-width:1100px){.searchbar>button span{display:none}.list-head,.sample{grid-template-columns:40px minmax(120px,1fr) 92px 80px 44px 144px}.sample .cat,.h-cat{display:none}#big-wave,#volume,footer .vol,#time,#length{display:none}#now{flex:1}}

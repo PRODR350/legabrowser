@@ -1,7 +1,7 @@
 //! Indexation du dossier principal et analyse en arrière-plan.
 
 use crate::covers;
-use crate::{analyze, db::now, formats, meta, App};
+use crate::{analyze, db::now, formats, meta, projects, App};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -157,7 +157,7 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
             kind_src=CASE WHEN kind_src='user' THEN kind_src ELSE ?16 END,
             category=CASE WHEN category_src='user' THEN category ELSE ?17 END,
             tags=CASE WHEN tags_src='user' THEN tags ELSE ?18 END,
-            family=?20, info='',
+            family=?20, info='', artist='',
             plugins=CASE WHEN plugins_src='user' THEN plugins ELSE ?21 END",
         params![
             pack,
@@ -212,6 +212,7 @@ fn index_library(app: &App, prune_all: bool) -> anyhow::Result<()> {
     // Un volume Docker non monté apparaît vide : ne rien effacer dans ce cas.
     if prune_all || (complete && !found.is_empty()) {
         for (id, _, _) in known.values() {
+            projects::carry_over(&tx, *id)?;
             tx.execute("DELETE FROM samples WHERE id=?1", [id])?;
         }
         tx.execute(
@@ -291,7 +292,8 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
             bpm=CASE WHEN ?5 IS NOT NULL AND (bpm IS NULL OR (?6 AND IFNULL(bpm_src,'')<>'user')) THEN ?5 ELSE bpm END,
             key_src=CASE WHEN key_note IS NULL AND ?7 IS NOT NULL THEN 'file' ELSE key_src END,
             key_mode=CASE WHEN key_note IS NULL THEN ?8 ELSE key_mode END,
-            key_note=COALESCE(key_note,?7)
+            key_note=COALESCE(key_note,?7),
+            artist=?9
          WHERE id=?1",
         params![
             id,
@@ -302,6 +304,7 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
             exact,
             info.key.map(|k| k.0),
             info.key.map(|k| if k.1 { "min" } else { "maj" }),
+            info.artist,
         ],
     )?;
     Ok(())

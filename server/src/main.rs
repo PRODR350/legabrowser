@@ -7,6 +7,7 @@ mod covers;
 mod formats;
 mod meta;
 mod packs;
+mod projects;
 mod samples;
 mod scan;
 mod search;
@@ -135,6 +136,7 @@ fn router(app: Shared) -> Router {
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/midi.js", asset!("midi.js", "text/javascript; charset=utf-8"))
+        .route("/artists.js", asset!("artists.js", "text/javascript; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/health", get(|| async { "ok" }))
@@ -157,6 +159,7 @@ fn router(app: Shared) -> Router {
         .route("/api/tickets/{token}", get(samples::redeem))
         .route("/api/facets", get(search::facets))
         .route("/api/folders", get(search::folders))
+        .route("/api/projects", get(projects::list).put(projects::update))
         .route("/api/packs", get(packs::list).post(packs::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/packs/{id}", patch(packs::edit).delete(packs::delete))
         .route("/api/packs/{id}/zip", get(packs::zip_pack))

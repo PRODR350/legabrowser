@@ -192,7 +192,7 @@ function openPalette() {
 function closePalette() { $('#palette').hidden = true; }
 async function paletteResults(q) {
   const ql = q.trim().toLowerCase();
-  const pages = [['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['import', 'Importer'], ['settings', 'Réglages']]
+  const pages = [['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['import', 'Importer'], ['settings', 'Réglages']]
     .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
   const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
     run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
@@ -308,11 +308,12 @@ function showView(name, keepScope) {
   if (name === 'explore' && !keepScope) scope = {};
   const searching = ['explore', 'favorites', 'mine'].includes(name);
   $('#view-search').hidden = !searching;
-  for (const v of ['packs', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
+  for (const v of ['packs', 'artists', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   markScope();
   if (searching) guard(() => search())();
   if (name === 'packs') guard(loadPacks)();
+  if (name === 'artists') guard(loadArtists)();
   if (name === 'settings') guard(loadSettings)();
 }
 $$('#nav button').forEach((b) => (b.onclick = () => showView(b.dataset.view)));
@@ -444,20 +445,24 @@ function row(s, index) {
   s.star = star;
   el.addEventListener('click', (e) => { if (!e.target.closest('button,a')) select(index, e); });
   el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a')) activate(index); });
+  draggableFile(el, s, () => targets(s));
+  return el;
+}
+
+function draggableFile(el, s, list) {
   el.addEventListener('mousedown', (e) => {
-    if (native && !e.target.closest('button,a')) guard(() => sendNative('prepare', targets(s)))();
+    if (native && !e.target.closest('button,a,input,select')) guard(() => sendNative('prepare', list()))();
   });
   el.addEventListener('dragstart', (e) => {
     if (native) {
       e.preventDefault();
-      guard(() => sendNative('drag', targets(s)))();
+      guard(() => sendNative('drag', list()))();
     } else {
       const url = new URL(`/api/samples/${s.id}/download`, location.href).href;
       e.dataTransfer.setData('DownloadURL', `application/octet-stream:${s.filename.replace(/:/g, '_')}:${url}`);
       e.dataTransfer.setData('text/uri-list', url);
     }
   });
-  return el;
 }
 
 const targets = (s) => (selected.has(s.id) && selected.size > 1 ? items.filter((x) => selected.has(x.id)) : [s]);
@@ -646,10 +651,10 @@ document.addEventListener('keydown', (e) => {
   if (!me || $('#dialog').open || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select')) return;
   const k = e.key.toLowerCase();
   if (k === ' ') togglePlay();
-  else if (k === 'arrowdown') step(1);
-  else if (k === 'arrowup') step(-1);
+  else if (k === 'arrowdown' && view !== 'artists') step(1);
+  else if (k === 'arrowup' && view !== 'artists') step(-1);
   else if (k === 'l') toggleLoop();
-  else if (k === 'f' && items[cursor]) guard(() => toggleFavorite(items[cursor]))();
+  else if (k === 'f' && items[cursor] && view !== 'artists') guard(() => toggleFavorite(items[cursor]))();
   else return;
   e.preventDefault();
 });
@@ -1029,6 +1034,7 @@ async function watchScan() {
     }
     await Promise.all([loadTree(), loadFacets()]);
     if (worked && ['explore', 'favorites', 'mine'].includes(view) && !selected.size) await search();
+    if (worked && view === 'artists' && !board.picked.size) await loadArtists();
   } catch (e) {
     toast(e.message);
   } finally { watching = false; }
