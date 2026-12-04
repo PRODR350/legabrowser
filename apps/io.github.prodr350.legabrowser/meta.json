@@ -1,0 +1,25 @@
+{
+  "architectures": [
+    "amd64"
+  ],
+  "author": "PRODR350",
+  "developer": "PRODR350",
+  "category": "Media",
+  "repo": "https://github.com/PRODR350/legabrowser",
+  "tagline": "Shared, self-hosted sample, preset and MIDI library",
+  "description": "Self-hosted library for samples, presets, MIDI and projects, with a Windows app for drag and drop into FL Studio. The first account created is the administrator, so create it right after installing. Set the /library folder to your samples folder.",
+  "tips": {
+    "before_install": "Set the /library folder to your samples folder, then create the first (administrator) account right after installing."
+  },
+  "title": "LegaBrowser",
+  "base_url": "https://prodr350.github.io/legabrowser",
+  "id": "io.github.prodr350.legabrowser",
+  "version": "0.3.0",
+  "categories": [
+    "media"
+  ],
+  "min_memory": 0,
+  "min_image_size": {
+    "amd64": 31798071
+  }
+}

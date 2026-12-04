@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "updated_at": "2026-12-04T04:19:55Z",
+  "app_count": 1,
+  "base_url": "https://prodr350.github.io/legabrowser",
+  "apps": [
+    {
+      "id": "io.github.prodr350.legabrowser",
+      "title": "LegaBrowser",
+      "tagline": "Shared, self-hosted sample, preset and MIDI library",
+      "category": "Media",
+      "categories": [
+        "media"
+      ],
+      "author": "PRODR350",
+      "developer": "PRODR350",
+      "architectures": [
+        "amd64"
+      ],
+      "icon": "/apps/io.github.prodr350.legabrowser/assets/icon.png",
+      "thumbnail": "",
+      "compose_url": "/apps/io.github.prodr350.legabrowser/docker-compose.yml",
+      "meta_url": "/apps/io.github.prodr350.legabrowser/meta.json",
+      "content_hash": "b0caa5dc",
+      "version": "0.3.0"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+name: legabrowser
+
+services:
+  legabrowser:
+    image: ghcr.io/prodr350/legabrowser:0.3.0@sha256:8ac90e3e339ede34a32a61468aa23a828dc9cfef542ee76a90736c9bc5d5edc6
+    container_name: legabrowser
+    restart: unless-stopped
+    ports:
+      - target: 8787
+        published: "8787"
+        protocol: tcp
+    environment:
+      - LS_ALLOW_REGISTRATION=true
+      - LS_MAX_UPLOAD_MB=2048
+      - LS_SECURE_COOKIE=false
+    volumes:
+      - type: bind
+        source: /DATA/Media/Samples
+        target: /library
+        read_only: true
+      - type: volume
+        source: data
+        target: /data
+
+volumes:
+  data:
+    name: legabrowser-data
+
+x-casaos:
+  id: io.github.prodr350.legabrowser
+  main: legabrowser
+  index: /
+  port_map: "8787"
+  scheme: http
+  version: "0.3.0"
+  icon: https://prodr350.github.io/legabrowser/apps/io.github.prodr350.legabrowser/assets/icon.png
+  title:
+    en_US: LegaBrowser
+    fr_FR: LegaBrowser

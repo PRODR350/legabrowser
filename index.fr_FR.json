@@ -1,0 +1,9 @@
+{
+  "apps": [
+    {
+      "id": "io.github.prodr350.legabrowser",
+      "title": "LegaBrowser",
+      "tagline": "Bibliothèque partagée de samples, presets et MIDI, auto-hébergée"
+    }
+  ]
+}
