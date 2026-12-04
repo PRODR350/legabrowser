@@ -219,7 +219,7 @@ function openPalette() {
 function closePalette() { $('#palette').hidden = true; }
 async function paletteResults(q) {
   const ql = q.trim().toLowerCase();
-  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['import', 'Importer'], ['settings', 'Réglages']]
+  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages']]
     .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
   const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
     run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
@@ -382,7 +382,7 @@ function showView(name, keepScope) {
   if (name === 'explore' && !keepScope) scope = {};
   const searching = SEARCHING.includes(name);
   $('#view-search').hidden = !searching;
-  for (const v of ['home', 'packs', 'artists', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
+  for (const v of ['home', 'packs', 'artists', 'wanted', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   markScope();
   if (!trail.replaying) remember();
@@ -392,6 +392,7 @@ function showView(name, keepScope) {
   if (name === 'home') { history.replaceState(null, '', location.pathname); guard(loadHome)(); }
   if (name === 'packs') guard(loadPacks)();
   if (name === 'artists') guard(loadArtists)();
+  if (name === 'wanted') guard(loadWanted)();
   if (name === 'settings') guard(loadSettings)();
 }
 $$('#nav button').forEach((b) => (b.onclick = () => showView(b.dataset.view)));
@@ -1160,6 +1161,7 @@ async function watchScan() {
     if (worked && ['explore', 'favorites', 'mine'].includes(view) && !selected.size) await search();
     if (worked && view === 'artists' && !board.picked.size) await loadArtists();
     if (worked && view === 'home') await loadHome();
+    if (worked && view === 'wanted') await loadWanted();
   } catch (e) {
     toast(e.message);
   } finally { watching = false; }

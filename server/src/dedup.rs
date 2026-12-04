@@ -63,6 +63,12 @@ pub fn load(c: &Connection, user: &User) -> rusqlite::Result<Vec<Pack>> {
     Ok(packs.into_values().collect())
 }
 
+/// Le même titre, à la casse, aux espaces et à la ponctuation près.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let a = bare(a);
+    !a.is_empty() && a == bare(b)
+}
+
 /// Packs qui sont déjà celui qu'on envoie, le meilleur d'abord : même nom (à soi, ou avec au
 /// moins un fichier commun), ou contenu largement commun sous un autre nom.
 pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming], known: Option<i64>) -> Vec<&'a Pack> {
@@ -70,7 +76,6 @@ pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming],
     for (path, size) in incoming {
         *wanted.entry((file_name(path), *size)).or_default() += 1;
     }
-    let title = bare(name);
     let mut found: Vec<(&Pack, bool, usize)> = packs
         .iter()
         .filter_map(|p| {
@@ -86,7 +91,7 @@ pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming],
                     *used <= *max
                 })
                 .count();
-            let same = !title.is_empty() && bare(&p.name) == title;
+            let same = same_name(&p.name, name);
             let alike = common >= 5
                 && (common * 5 >= incoming.len() * 4 || (common * 5 >= p.files.len() * 4 && common * 2 >= incoming.len()));
             let is = known == Some(p.id) || (same && (p.owner == Some(user) || common > 0)) || alike;

@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS project_meta(
 CREATE TABLE IF NOT EXISTS saved_searches(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL, query TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS wanted(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, link TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS wanted_user ON wanted(user_id);
 ";
 
 pub fn open(path: &Path) -> anyhow::Result<Connection> {

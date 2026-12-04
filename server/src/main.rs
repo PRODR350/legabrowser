@@ -14,6 +14,7 @@ mod samples;
 mod scan;
 mod search;
 mod unpack;
+mod wanted;
 
 use crate::error::{bad, forbidden, Res};
 use axum::extract::{DefaultBodyLimit, State};
@@ -141,6 +142,7 @@ fn router(app: Shared) -> Router {
         .route("/midi.js", asset!("midi.js", "text/javascript; charset=utf-8"))
         .route("/artists.js", asset!("artists.js", "text/javascript; charset=utf-8"))
         .route("/home.js", asset!("home.js", "text/javascript; charset=utf-8"))
+        .route("/wanted.js", asset!("wanted.js", "text/javascript; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
         .route("/health", get(|| async { "ok" }))
@@ -176,6 +178,8 @@ fn router(app: Shared) -> Router {
         .route("/api/collections/{id}/samples/{sample}", put(collections::add).delete(collections::remove))
         .route("/api/searches", get(collections::searches).post(collections::save_search))
         .route("/api/searches/{id}", delete(collections::delete_search))
+        .route("/api/wanted", get(wanted::list).post(wanted::add))
+        .route("/api/wanted/{id}", delete(wanted::delete))
         .with_state(app)
 }
 

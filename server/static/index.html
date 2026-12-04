@@ -45,6 +45,7 @@
       <h2>Bibliothèque</h2>
       <button data-view="favorites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg>Favoris</button>
       <button data-view="mine"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Mes imports</button>
+      <button data-view="wanted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></svg>Packs voulus</button>
       <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer</button>
       <button data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>Réglages</button>
     </nav>
@@ -160,6 +161,16 @@
       <div id="artists"></div>
     </section>
 
+    <section id="view-wanted" hidden>
+      <h2>Packs voulus</h2>
+      <form id="wanted-form" class="panel">
+        <div class="row"><input name="name" placeholder="Nom du pack" maxlength="150" required><input name="link" type="url" placeholder="Lien (facultatif)" maxlength="2000"><button type="submit" class="primary">Ajouter</button></div>
+        <p class="dim">Rien n’est téléchargé automatiquement : ouvre le lien, télécharge le pack toi-même, puis importe le ZIP ou le RAR par la page Importer.</p>
+      </form>
+      <p id="wanted-count" class="dim"></p>
+      <div id="wanted"></div>
+    </section>
+
     <section id="view-import" hidden>
       <h2>Importer un pack</h2>
       <form id="upload-form" class="panel">
@@ -243,5 +254,6 @@
 <script src="/app.js"></script>
 <script src="/artists.js"></script>
 <script src="/home.js"></script>
+<script src="/wanted.js"></script>
 </body>
 </html>
