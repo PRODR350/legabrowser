@@ -14,12 +14,12 @@
   "title": "LegaBrowser",
   "base_url": "https://prodr350.github.io/legabrowser",
   "id": "io.github.prodr350.legabrowser",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "categories": [
     "media"
   ],
   "min_memory": 0,
   "min_image_size": {
-    "amd64": 31798073
+    "amd64": 31830618
   }
 }
