@@ -109,10 +109,14 @@ cargo build --release -p legasplice-desktop
 
 L'exécutable est `target\release\legasplice-desktop.exe` ; l'adresse d'un autre serveur peut être passée en argument. La fenêtre n'a pas de barre système : réduire, agrandir et fermer sont dessinés dans l'interface, et le haut de la fenêtre sert à la déplacer.
 
-Installeur (Inno Setup 6), produit dans `target\installer\` :
+Installeur (Inno Setup 6), produit dans `target\installer\`. Il propose aussi le [plugin VST3](plugin/README.md), à construire avant :
 
 ```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release --locked -p legasplice-desktop --target x86_64-pc-windows-msvc; Remove-Item Env:RUSTFLAGS
+```
+
+```powershell
+cmake -S plugin -B target\plugin -A x64; cmake --build target\plugin --config Release --target LegaBrowserPlugin_VST3
 ```
 
 ```powershell

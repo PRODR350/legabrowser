@@ -27,6 +27,24 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p legasplice-desktop --target x86_64-pc-windows-msvc
 
+      - name: Construire le plugin VST3
+        # Les tags antérieurs au plugin se publient encore à la main.
+        if: hashFiles('plugin/CMakeLists.txt') != ''
+        shell: pwsh
+        env:
+          JUCE_VERSION: "9.0.4"
+          WEBVIEW2_VERSION: "1.0.3719.77"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --depth 1 --branch $env:JUCE_VERSION https://github.com/juce-framework/JUCE target/JUCE
+          $nupkg = "$env:RUNNER_TEMP\webview2.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$env:WEBVIEW2_VERSION/microsoft.web.webview2.$env:WEBVIEW2_VERSION.nupkg" -OutFile $nupkg
+          Expand-Archive $nupkg "$env:USERPROFILE\.nuget\packages\microsoft.web.webview2\$env:WEBVIEW2_VERSION"
+          $juce = (Resolve-Path target/JUCE).Path.Replace('\', '/')
+          cmake -S plugin -B target/plugin -A x64 "-DJUCE_DIR_PATH=$juce" "-DWEBVIEW2_VERSION=$env:WEBVIEW2_VERSION"
+          cmake --build target/plugin --config Release --target LegaBrowserPlugin_VST3
+
       - name: Construire l'installeur
         shell: pwsh
         run: |

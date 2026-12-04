@@ -32,6 +32,7 @@ Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "fltab"; Description: "Installer l'onglet LegaBrowser et le bouton d'envoi dans FL Studio"; GroupDescription: "FL Studio :"
 Name: "fltab\sync"; Description: "Garder l'onglet à jour en arrière-plan (démarre avec Windows)"; GroupDescription: "FL Studio :"
+Name: "vst3"; Description: "Installer le plugin LegaBrowser (VST3, Windows demande les droits administrateur)"; GroupDescription: "Plugin :"
 
 [InstallDelete]
 Type: files; Name: "{app}\LegaSplice.exe"
@@ -42,6 +43,7 @@ Type: files; Name: "{autodesktop}\LegaSplice.lnk"
 Source: "..\target\x86_64-pc-windows-msvc\release\legasplice-desktop.exe"; DestDir: "{app}"; DestName: "LegaBrowser.exe"; Flags: ignoreversion
 ; Même programme sous un second nom : FL ne passe pas d'argument aux « External tools ».
 Source: "..\target\x86_64-pc-windows-msvc\release\legasplice-desktop.exe"; DestDir: "{app}"; DestName: "LegaBrowser Upload.exe"; Flags: ignoreversion
+Source: "..\target\plugin\LegaBrowserPlugin_artefacts\Release\VST3\LegaBrowser.vst3\*"; DestDir: "{app}\VST3\LegaBrowser.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: vst3
 
 [Icons]
 Name: "{autoprograms}\LegaBrowser"; Filename: "{app}\LegaBrowser.exe"
@@ -61,11 +63,39 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM LegaBrowser.exe /IM ""LegaBr
 Filename: "{app}\LegaBrowser.exe"; Parameters: "--uninstall-fl"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFlTab"
 
 [Code]
-// FL Studio réécrit ses onglets et ses « External tools » en se fermant : il doit être fermé.
+// FL Studio réécrit ses onglets et ses « External tools » en se fermant, et verrouille un plugin chargé.
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if (CurPageID = wpReady) and WizardIsTaskSelected('fltab') and not WizardSilent then
+  if (CurPageID = wpReady) and (WizardIsTaskSelected('fltab') or WizardIsTaskSelected('vst3')) and not WizardSilent then
     while Result and (FindWindowByClassName('TFruityLoopsMainForm') <> 0) do
-      Result := MsgBox('Ferme FL Studio pour installer l''onglet LegaBrowser, puis clique sur OK.', mbInformation, MB_OKCANCEL) = IDOK;
+      Result := MsgBox('Ferme FL Studio pour continuer l''installation, puis clique sur OK.', mbInformation, MB_OKCANCEL) = IDOK;
+end;
+
+function Vst3Dir: String;
+begin
+  Result := ExpandConstant('{commoncf64}\VST3\LegaBrowser.vst3');
+end;
+
+// L'installeur reste sans droits administrateur : élevé, il poserait l'onglet FL dans le mauvais profil.
+// Seule la copie vers le dossier VST3 standard les demande.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('vst3') then
+    if not ShellExec('runas', ExpandConstant('{sys}\robocopy.exe'),
+        '"' + ExpandConstant('{app}\VST3\LegaBrowser.vst3') + '" "' + Vst3Dir + '" /E /R:0 /W:0',
+        '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code >= 8) then
+      SuppressibleMsgBox('Le plugin VST3 n''a pas été installé (autorisation refusée ou plugin en cours d''utilisation). Ferme ton DAW et relance l''installeur.', mbError, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if (CurUninstallStep = usUninstall) and DirExists(ExpandConstant('{app}\VST3')) and DirExists(Vst3Dir) then
+    if not ShellExec('runas', ExpandConstant('{cmd}'), '/C rmdir /S /Q "' + Vst3Dir + '"',
+        '', SW_HIDE, ewWaitUntilTerminated, Code) or DirExists(Vst3Dir) then
+      SuppressibleMsgBox('Le plugin VST3 est resté en place : supprime « ' + Vst3Dir + ' » à la main.', mbInformation, MB_OK, IDOK);
 end;
