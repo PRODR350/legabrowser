@@ -182,10 +182,77 @@ void LegaEditor::startDrag (const juce::StringArray& paths)
         toast ("Glisser impossible");
 }
 
+void LegaEditor::handleChords (const juce::String& cmd, const juce::var& json, const juce::String& message)
+{
+    namespace chords = lega::chords;
+    const auto text = [] (const char* utf8) { return juce::String::fromUTF8 (utf8); };
+
+    if (cmd == "chords_state")
+    {
+        auto* v = new juce::DynamicObject();
+        v->setProperty ("song", processor.player.song());
+        v->setProperty ("follow", processor.player.follows());
+        v->setProperty ("play", processor.player.plays());
+        if (browser != nullptr)
+            browser->evaluateJavascript ("window.LS_chords && window.LS_chords(" + juce::JSON::toString (juce::var (v), true) + ")");
+    }
+    else if (cmd == "chords_set")
+    {
+        if (processor.player.set (message))
+            processor.updateHostDisplay (juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged (true));
+        else
+            toast (text ("Grille refusée"));
+    }
+    else if (cmd == "chords_audition")
+    {
+        processor.player.audition (json);
+    }
+    else if (const auto sequence = chords::parse (json))
+    {
+        if (cmd == "chords_drag")
+        {
+            const auto target = config.cache.getChildFile ("accords").getChildFile (sequence->name + ".mid");
+            if (chords::writeMidi (*sequence, target))
+                startDrag ({ target.getFullPathName() });
+            else
+                toast (text ("Fichier MIDI impossible à écrire"));
+        }
+        else if (cmd == "chords_save")
+        {
+            const auto target = config.save.getChildFile ("Accords").getChildFile (sequence->name + ".mid").getNonexistentSibling();
+            toast (chords::writeMidi (*sequence, target) ? text ("Enregistré : ") + target.getFullPathName()
+                                                         : text ("Fichier MIDI impossible à écrire"));
+        }
+        else if (cmd == "chords_script")
+        {
+            const auto folder = chords::scriptsFolder (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
+            if (folder == juce::File())
+            {
+                toast (text ("Réglages de FL Studio introuvables dans Documents\\Image-Line"));
+                return;
+            }
+            const auto target = folder.getChildFile ("LegaBrowser Accords.pyscript");
+            const auto written = folder.createDirectory().wasOk()
+                                 && target.replaceWithText (chords::pianoRollScript (*sequence), false, false, "\n");
+            toast (text (written ? "Prêt : dans le piano roll, menu Scripts > LegaBrowser Accords"
+                                 : "Script impossible à écrire"));
+        }
+    }
+    else
+    {
+        toast (text ("Grille refusée"));
+    }
+}
+
 void LegaEditor::handle (const juce::String& message)
 {
     const auto json = juce::JSON::parse (message);
     const auto cmd = json["cmd"].toString();
+    if (cmd.startsWith ("chords_"))
+    {
+        handleChords (cmd, json, message);
+        return;
+    }
     const auto files = lega::parseFiles (json["files"]);
     const auto current = config;
     auto* cancel = &closing;

@@ -59,6 +59,8 @@ const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toas
 /* ---------- comptes ---------- */
 async function showAuth() {
   me = null;
+  $('#upload-options').elements.projects_of.value = '';
+  $('#import-options').open = false;
   const info = await api('/api/auth/me');
   $('#app').hidden = true;
   $('#auth').hidden = false;
@@ -440,7 +442,7 @@ function showView(name, keepScope) {
   if (name === 'explore' && !keepScope) scope = {};
   const searching = SEARCHING.includes(name);
   $('#view-search').hidden = !searching;
-  for (const v of ['home', 'packs', 'artists', 'beat', 'wanted', 'import', 'settings', 'admin']) $(`#view-${v}`).hidden = name !== v;
+  for (const v of ['home', 'packs', 'artists', 'beat', 'chords', 'wanted', 'import', 'settings', 'admin']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   markScope();
   if (!trail.replaying) remember();
@@ -452,6 +454,8 @@ function showView(name, keepScope) {
   if (name === 'artists') guard(loadArtists)();
   if (name === 'wanted') guard(loadWanted)();
   if (name === 'beat') renderBeat();
+  if (name === 'chords') renderChords();
+  else cxPause();
   if (name === 'settings') guard(loadSettings)();
   if (name === 'admin') guard(loadAdmin)();
 }
@@ -577,7 +581,8 @@ function row(s, index) {
         s.kind && chip('kind', s.kind, s.kind === 'loop' ? 'loop' : 'one-shot'),
         s.tags.slice(0, 3).map((t) => chip('tag', t)),
         h('span', {}, s.ext.toUpperCase()),
-        s.status === 2 && h('span', {}, 'illisible'))),
+        s.status === 2 && h('span', {}, 'illisible'),
+        s.copies > 1 && h('span', { className: 'chip', title: 'Le même son est rangé plusieurs fois ; chaque pack montre son exemplaire' }, `×${s.copies}`))),
     wave,
     h('div', { className: 'vst' }, s.plugins.length
       ? [h('button', { className: 'tag', title: s.plugins.join('\n'), onclick: () => filterBy('plugin', s.plugins[0]) }, s.plugins[0]),
@@ -1338,14 +1343,27 @@ async function planPacks(list, boxes, at = '', group = '', nested = false) {
 const optionsForm = $('#upload-options');
 function readOptions() {
   const data = new FormData(optionsForm);
-  return { visibility: data.get('visibility'), keep_zip: data.has('keep_zip'), split: data.has('split') };
+  return { visibility: data.get('visibility'), keep_zip: data.has('keep_zip'), split: data.has('split'), projects_of: data.get('projects_of') || '' };
 }
 function showOptions() {
-  const { visibility, keep_zip, split } = optionsForm.elements;
+  const { visibility, keep_zip, split, projects_of } = optionsForm.elements;
+  $('#projects-of').hidden = !can('projects');
   $('#import-options summary small').textContent = [visibility.selectedOptions[0].text,
-    keep_zip.checked ? 'archives gardées telles quelles' : 'archives décompressées',
-    split.checked ? 'ZIP à plusieurs packs séparés' : 'un pack par archive'].join(' · ');
+    keep_zip.checked ? 'archives gardées telles quelles' : projects_of.value ? 'ZIP de projet gardés entiers' : 'archives décompressées',
+    split.checked ? 'ZIP à plusieurs packs séparés' : 'un pack par archive',
+    ...(projects_of.value ? [`projets de ${projects_of.value}`] : [])].join(' · ');
 }
+// La liste des comptes se lit à l'ouverture des options ; le choix ne survit pas au rechargement.
+async function listOwners() {
+  const select = optionsForm.elements.projects_of;
+  const { artists } = can('projects') ? await api('/api/projects') : { artists: [] };
+  const chosen = select.value;
+  const offered = artists.filter((a) => can('share') || a === me.username);
+  select.replaceChildren(new Option('Détection automatique', ''), ...offered.map((a) => new Option(a, a)));
+  select.value = offered.includes(chosen) ? chosen : '';
+  showOptions();
+}
+$('#import-options').ontoggle = guard(async (e) => { if (e.target.open) await listOwners(); });
 try {
   const kept = JSON.parse(localStorage.getItem('import-options')) || {};
   if (kept.visibility) optionsForm.elements.visibility.value = kept.visibility;
@@ -1353,7 +1371,16 @@ try {
   optionsForm.elements.split.checked = Boolean(kept.split);
 } catch { /* réglages illisibles : ceux par défaut */ }
 showOptions();
-optionsForm.onchange = () => { localStorage.setItem('import-options', JSON.stringify(readOptions())); showOptions(); };
+optionsForm.onchange = (e) => {
+  const { visibility, projects_of } = optionsForm.elements;
+  if (projects_of.value && projects_of.value !== me.username && visibility.value === 'private') {
+    if (e.target === visibility) projects_of.value = '';
+    else { visibility.value = 'shared'; toast(`Envoi partagé, pour que ${projects_of.value} le voie`); }
+  }
+  const { projects_of: _, ...kept } = readOptions();
+  localStorage.setItem('import-options', JSON.stringify(kept));
+  showOptions();
+};
 optionsForm.onsubmit = (e) => e.preventDefault();
 
 function nameNext(name) {
@@ -1565,6 +1592,7 @@ async function checkJob(item) {
     }
     if (item.plan.status === 'present') {
       await finish(item, { ...plan.pack, count: 0, skipped: 0, existing: true, present: true, left: plan.missing });
+      if (item.options.projects_of) toast(`« ${name} » est déjà sur le serveur : change son artiste dans l’onglet Projets`);
       if (view === 'packs') guard(loadPacks)();
     }
   } catch (e) {
@@ -1632,6 +1660,7 @@ async function uploadPack(item) {
   data.append('visibility', visibility);
   if (keep_zip) data.append('keep_zip', '1');
   if (item.options.split) data.append('split', '1');
+  if (item.options.projects_of) data.append('projects_of', item.options.projects_of);
   if (item.name === item.auto && !item.wished && status !== 'partial') data.append('auto_name', '1');
   if (status === 'partial') data.append('target', pack.id);
   if (item.force) data.append('force', '1');

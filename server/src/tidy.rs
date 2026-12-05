@@ -8,12 +8,13 @@ use crate::packs::unique;
 use crate::policy::{audit, Origin};
 use crate::scan::{self, Found};
 use crate::layout::{self, Root};
-use crate::{covers, meta, storage, Shared};
+use crate::{covers, formats, meta, storage, unpack, Shared};
 use axum::extract::State;
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 struct Compilation {
@@ -107,6 +108,108 @@ pub async fn apply(State(app): State<Shared>, Admin(me): Admin, origin: Origin, 
     audit(&app, Some((me.id, &me.username)), "tidy", &names.join(", "), &origin.address());
     scan::request(&app, false);
     Ok(Json(json!({ "moved": moved })))
+}
+
+/* ---------- projets d'autres logiciels ---------- */
+
+struct Foreign {
+    id: i64,
+    pack_id: i64,
+    pack: String,
+    owner: String,
+    root: String,
+    rel: String,
+    size: u64,
+    /// Projet trouvé dans l'archive ; vide pour un fichier de projet.
+    inside: String,
+}
+
+/// Projets qui ne sont pas des projets FL, et archives qui n'en emballent qu'un.
+fn foreign(app: &Shared) -> Res<Vec<Foreign>> {
+    let found: Vec<(Foreign, String)> = app
+        .db
+        .lock()
+        .unwrap()
+        .prepare(
+            "SELECT s.id,p.id,p.name,IFNULL(u.username,''),s.root,s.rel_path,s.size,lower(s.ext)
+             FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN users u ON u.id=p.owner_id
+             WHERE s.family IN ('project','archive') ORDER BY p.name COLLATE NOCASE, s.rel_path",
+        )?
+        .query_map([], |r| {
+            let file = Foreign {
+                id: r.get(0)?,
+                pack_id: r.get(1)?,
+                pack: r.get(2)?,
+                owner: r.get(3)?,
+                root: r.get(4)?,
+                rel: r.get(5)?,
+                size: r.get::<_, i64>(6)? as u64,
+                inside: String::new(),
+            };
+            Ok((file, r.get(7)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    // Les archives sont ouvertes une fois la base rendue.
+    Ok(found
+        .into_iter()
+        .filter_map(|(mut file, ext)| {
+            if formats::is_foreign_project(&ext) {
+                return Some(file);
+            }
+            file.inside = unpack::foreign_project(&storage::file_path(app, &file.root, &file.rel))?;
+            Some(file)
+        })
+        .collect())
+}
+
+pub async fn foreign_preview(State(app): State<Shared>, _: Admin) -> Res<Json<Value>> {
+    let found = tokio::task::spawn_blocking(move || foreign(&app)).await??;
+    let rows: Vec<Value> = found
+        .iter()
+        .map(|f| {
+            let path = f.rel.split_once('/').filter(|_| f.root == "up").map_or(f.rel.as_str(), |x| x.1);
+            json!({ "id": f.id, "pack": f.pack, "owner": f.owner, "path": path, "size": f.size, "inside": f.inside })
+        })
+        .collect();
+    Ok(Json(json!(rows)))
+}
+
+/// Efface du disque les projets cochés ; seuls ceux que la recherche désigne encore peuvent l'être.
+pub async fn foreign_delete(State(app): State<Shared>, Admin(me): Admin, origin: Origin, Json(chosen): Json<Chosen>) -> Res<Json<Value>> {
+    let work = app.clone();
+    let (removed, failed) = tokio::task::spawn_blocking(move || -> Res<(Vec<String>, Vec<String>)> {
+        let _library = work.scan.library.lock().unwrap();
+        let library = work.library_dir();
+        let wanted: HashSet<i64> = chosen.ids.into_iter().collect();
+        let (mut removed, mut failed) = (Vec::new(), Vec::new());
+        for file in foreign(&work)?.into_iter().filter(|f| wanted.contains(&f.id)) {
+            let path = storage::file_path(&work, &file.root, &file.rel);
+            let name = format!("{} : {}", file.pack, file.rel.rsplit('/').next().unwrap_or(&file.rel));
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failed.push(format!("{name} ({e})"));
+                    continue;
+                }
+                _ => {}
+            }
+            // Les dossiers que cet effacement vide disparaissent avec le fichier.
+            let mut folder = path.parent();
+            while let Some(dir) = folder.filter(|d| *d != library && d.starts_with(&library)) {
+                if std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+                folder = dir.parent();
+            }
+            let c = work.db.lock().unwrap();
+            c.execute("DELETE FROM samples WHERE id=?1", [file.id])?;
+            c.execute("DELETE FROM packs WHERE id=?1 AND id NOT IN (SELECT pack_id FROM samples)", [file.pack_id])?;
+            removed.push(name);
+        }
+        Ok((removed, failed))
+    })
+    .await??;
+    audit(&app, Some((me.id, &me.username)), "projects_delete", &removed.join(", "), &origin.address());
+    Ok(Json(json!({ "removed": removed.len(), "failed": failed })))
 }
 
 /// Le pack déjà rangé sous ce nom à la racine, s'il est de même nature et partage un fichier avec

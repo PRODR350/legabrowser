@@ -23,6 +23,7 @@ juce_add_plugin(LegaBrowserPlugin
     BUNDLE_ID com.legarecords.legabrowser
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT TRUE
     VST3_CATEGORIES Instrument
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
@@ -31,7 +32,7 @@ juce_add_plugin(LegaBrowserPlugin
 
 juce_add_binary_data(LegaBrowserAssets SOURCES src/bridge.js)
 
-set(sources src/Files.cpp src/Processor.cpp src/Editor.cpp)
+set(sources src/Files.cpp src/Chords.cpp src/Processor.cpp src/Editor.cpp)
 set(definitions
     JUCE_WEB_BROWSER=1
     JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1

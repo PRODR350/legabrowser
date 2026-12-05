@@ -87,6 +87,26 @@ fn account<'a>(accounts: &'a [String], name: &str) -> Option<&'a str> {
     accounts.iter().find(|a| key(a) == wanted).map(String::as_str)
 }
 
+/// Le compte désigné à l'import (« Projets de »), tel que le serveur l'écrit.
+pub fn named_account(c: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    Ok(account(&accounts(c)?, name).map(str::to_string))
+}
+
+/// Classe au nom de `artist` un fichier envoyé pour cette personne : un projet, ou une archive qui
+/// en contient un et compte alors comme projet. Les autres fichiers ne changent pas.
+pub fn give(c: &Connection, by: i64, artist: &str, root: &str, rel: &str, file: &std::path::Path) -> rusqlite::Result<()> {
+    if crate::unpack::holds_project(file) {
+        c.execute("UPDATE samples SET family='project' WHERE root=?1 AND rel_path=?2 AND family='archive'", params![root, rel])?;
+    }
+    c.execute(
+        "INSERT INTO project_meta(sample_id,artist,state,updated_by,updated_at)
+         SELECT id,?3,'',?4,?5 FROM samples WHERE root=?1 AND rel_path=?2 AND family='project'
+         ON CONFLICT(sample_id) DO UPDATE SET artist=?3, updated_by=?4, updated_at=?5",
+        params![root, rel, artist, by, now()],
+    )?;
+    Ok(())
+}
+
 /// Seul un compte du serveur peut être l'artiste d'un projet : choix manuel, auteur écrit dans le
 /// fichier, « Pseudo - Titre », dossier à son nom, puis celui qui a envoyé le pack.
 fn artist_of(accounts: &[String], s: &search::Sample, manual: &str, file: &str) -> (String, &'static str) {

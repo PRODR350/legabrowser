@@ -9,6 +9,7 @@ use crate::meta;
 use crate::error::{bad, forbidden, not_found, AppError, Res};
 use crate::formats;
 use crate::policy::{audit, Origin};
+use crate::projects;
 use crate::samples::{attachment, note_download, serve};
 use crate::scan::{self, Found};
 use crate::search::Sql;
@@ -207,6 +208,8 @@ struct Upload {
     force: bool,
     /// Une archive à plusieurs packs n'est découpée que sur demande.
     split: bool,
+    /// « Projets de » : le compte à qui les projets envoyés reviennent. Vide : détection.
+    projects_of: String,
     /// Archives reçues (nom, taille), pour les reconnaître sans les renvoyer.
     sources: Vec<(String, u64)>,
 }
@@ -359,6 +362,22 @@ fn unfold(up: &Upload, staging: &FsPath) -> Res<Vec<(Upload, PathBuf)>> {
     Ok(parts)
 }
 
+/// Droits de l'envoi : visibilité permise, et « Projets de » vérifié.
+fn allowed(app: &Shared, user: &User, mut up: Upload) -> Res<Upload> {
+    if !user.can("share") {
+        up.visibility = "private".into();
+    }
+    if !up.projects_of.is_empty() {
+        user.need("projects")?;
+        up.projects_of = projects::named_account(&app.db.lock().unwrap(), &up.projects_of)?
+            .ok_or_else(|| bad("« Projets de » : cette personne n'a pas de compte sur ce serveur"))?;
+        if up.visibility == "private" && up.projects_of != user.username {
+            return Err(bad(format!("Un envoi privé resterait invisible pour {} : choisis la visibilité « Partagé »", up.projects_of)));
+        }
+    }
+    Ok(up)
+}
+
 /// Publie chaque pack de l'envoi et les résume en un seul compte rendu.
 fn publish_all(app: &Shared, user: &User, up: &Upload, staging: &FsPath) -> Res<Published> {
     let mut all: Option<Published> = None;
@@ -394,7 +413,7 @@ fn publish_all(app: &Shared, user: &User, up: &Upload, staging: &FsPath) -> Res<
 
 async fn receive(app: &Shared, user: i64, multipart: &mut Multipart, staging: &FsPath) -> Res<Upload> {
     let visibility = app.policy().default_visibility.clone();
-    let mut up = Upload { name: String::new(), auto: false, description: String::new(), genre: String::new(), vendor: String::new(), visibility, target: None, stream: None, force: false, split: false, sources: Vec::new() };
+    let mut up = Upload { name: String::new(), auto: false, description: String::new(), genre: String::new(), vendor: String::new(), visibility, target: None, stream: None, force: false, split: false, projects_of: String::new(), sources: Vec::new() };
     let limit = max_upload(app);
     let mut total = 0u64;
     let mut intake = Intake::default();
@@ -422,6 +441,7 @@ async fn receive(app: &Shared, user: i64, multipart: &mut Multipart, staging: &F
             "target" => up.target = field.text().await.map_err(broken)?.parse().ok(),
             "force" => up.force = field.text().await.map_err(broken)? == "1",
             "split" => up.split = field.text().await.map_err(broken)? == "1",
+            "projects_of" => up.projects_of = field.text().await.map_err(broken)?.trim().chars().take(100).collect(),
             // Dossier de compilation d'où vient le pack : son nom donne souvent le genre.
             "group" => group = field.text().await.map_err(broken)?.chars().take(200).collect(),
             "stream" => up.stream = Some(storage::stream(app, user, &field.text().await.map_err(broken)?)?),
@@ -462,11 +482,11 @@ async fn receive(app: &Shared, user: i64, multipart: &mut Multipart, staging: &F
     let Intake { loose, archives, .. } = intake;
     up.sources = archives.iter().filter_map(|(file, rel)| Some((archive_key(rel), std::fs::metadata(file).ok()?.len()))).collect();
     if !archives.is_empty() {
-        let (work, pack) = (staging.to_path_buf(), up.name.clone());
+        let (work, pack, projects) = (staging.to_path_buf(), up.name.clone(), !up.projects_of.is_empty());
         let root = tokio::task::spawn_blocking(move || {
             let first: Vec<_> = archives.iter().filter(|a| !unpack::is_following_volume(&a.0)).collect();
             let alone = first.len() == 1 && loose == 0;
-            let mut unpacker = Unpacker { budget: limit.saturating_mul(4), entries: 0, work: &work };
+            let mut unpacker = Unpacker { budget: limit.saturating_mul(4), entries: 0, work: &work, projects };
             let mut root = None;
             for (source, rel) in first {
                 root = unpacker.import(source, rel, &pack, alone, &work.join("files"))?.or(root);
@@ -538,7 +558,7 @@ fn staged_files(dir: &FsPath) -> Vec<(String, u64)> {
 }
 
 /// Ajoute à un pack importé les fichiers restés en attente ; renvoie le nombre de nouveautés indexées.
-fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: &[(&str, &str)], staged: &FsPath) -> Res<(usize, usize)> {
+fn complete(app: &Shared, user: &User, up: &Upload, pack: &dedup::Pack, pairs: &[(&str, &str)], staged: &FsPath) -> Res<(usize, usize)> {
     let (root, prefix, dest) = if pack.uploaded {
         ("up", pack.id.to_string(), storage::pack_dir(app, pack.id))
     } else {
@@ -552,7 +572,7 @@ fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: 
         if covers::is_image(&source) && images.iter().any(|(r, s)| *s == size && dedup::same_content(&source, &dest.join(r))) {
             continue;
         }
-        let placed = dedup::place(&rel, upload, pack, pairs);
+        let placed = dedup::place(&rel, &up.name, pack, pairs);
         if is_extra(&rel) && clean_path(&placed).is_some_and(|p| dedup::same_content(&source, &dest.join(p))) {
             continue;
         }
@@ -579,6 +599,9 @@ fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: 
         let mtime = found.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(now, |d| d.as_secs() as i64);
         scan::upsert(&tx, pack.id, root, &Found { rel: rel.clone(), size: found.len() as i64, mtime })?;
         tx.execute("UPDATE samples SET added_by=?1 WHERE root=?2 AND rel_path=?3", params![user.id, root, rel])?;
+        if !up.projects_of.is_empty() {
+            projects::give(&tx, user.id, &up.projects_of, root, &rel, &target)?;
+        }
         count += 1;
     }
     tx.execute("UPDATE packs SET cover=?1 WHERE id=?2", params![covers::find(&dest), pack.id])?;
@@ -604,6 +627,10 @@ fn create(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<(i64, 
     let files = list_files(&dest, &id.to_string());
     for f in &files {
         scan::upsert(&tx, id, "up", f)?;
+        if !up.projects_of.is_empty() {
+            let inside = f.rel.split_once('/').map_or(f.rel.as_str(), |x| x.1);
+            projects::give(&tx, user.id, &up.projects_of, "up", &f.rel, &dest.join(inside))?;
+        }
     }
     tx.execute("UPDATE packs SET cover=?1 WHERE id=?2", params![covers::find(&dest), id])?;
     tx.commit()?;
@@ -683,6 +710,13 @@ fn publish(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<Publi
         dedup::same_content(&staged.join(&incoming[i].0), &storage::file_path(app, &e.root, &e.rel))
     });
     let skipped = matched.iter().flatten().count();
+    // Un projet déjà présent revient lui aussi à la personne choisie.
+    if !up.projects_of.is_empty() {
+        for (_, e) in matched.iter().flatten() {
+            let file = storage::file_path(app, &e.root, &e.rel);
+            projects::give(&app.db.lock().unwrap(), user.id, &up.projects_of, &e.root, &e.rel, &file)?;
+        }
+    }
     let done = |pack: &dedup::Pack, count, left, extras| {
         Ok(Published { id: pack.id, name: pack.name.clone(), count, skipped, existing: true, left, checked: 0, missing: 0, packs: 1, extras })
     };
@@ -700,7 +734,7 @@ fn publish(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<Publi
             .zip(&matched)
             .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
             .collect();
-        let (count, extras) = complete(app, user, &up.name, pack, &pairs, staged)?;
+        let (count, extras) = complete(app, user, up, pack, &pairs, staged)?;
         return done(pack, count, 0, extras);
     }
     if let Some(pack) = found.first().filter(|_| skipped == incoming.len()) {
@@ -756,11 +790,9 @@ pub async fn upload(State(app): State<Shared>, user: User, origin: Origin, mut m
     let staging = storage::staging(&app)?;
     tokio::fs::create_dir_all(staging.join("files")).await?;
     let mut stream = None;
-    let result = match receive(&app, user.id, &mut multipart, &staging).await {
+    let received = receive(&app, user.id, &mut multipart, &staging).await.and_then(|up| allowed(&app, &user, up));
+    let result = match received {
         Ok(mut up) => {
-            if !user.can("share") {
-                up.visibility = "private".into();
-            }
             stream = up.stream.take();
             let (app, work) = (app.clone(), staging.clone());
             tokio::task::spawn_blocking(move || publish_all(&app, &user, &up, &work))
@@ -1259,6 +1291,80 @@ mod tests {
         (dir, app, cookie)
     }
 
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[tokio::test]
+    async fn projects_sent_for_someone_stay_zipped_and_are_theirs() {
+        let (dir, app, cookie) = test_app().await;
+        let account = serde_json::json!({ "username": "Nova", "password": random_token() });
+        call(&app, "", "POST", "/api/auth/register", "application/json", account.to_string().into_bytes()).await;
+        let archive = zip_of(&[("Rendu/mix.wav", &wav(900)), ("Source/FL/Song.flp", b"FLhd")]);
+        let mut body = Vec::new();
+        for (name, value) in [("name", "Song"), ("visibility", "shared"), ("projects_of", "nova")] {
+            write!(body, "--LS\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").unwrap();
+        }
+        write!(body, "--LS\r\nContent-Disposition: form-data; name=\"files\"; filename=\"Song.zip\"\r\n\r\n").unwrap();
+        body.extend_from_slice(&archive);
+        body.extend_from_slice(b"\r\n--LS--\r\n");
+        let sent = call(&app, &cookie, "POST", "/api/packs", "multipart/form-data; boundary=LS", body).await.1;
+        let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!((sent["count"].as_u64(), sent["missing"].as_u64()), (Some(1), Some(0)));
+        scanned(&app).await;
+        let found = json(&app, &cookie, "GET", "/api/projects", serde_json::Value::Null).await;
+        let project = &found["items"][0];
+        assert_eq!((project["artist"].as_str(), project["artist_src"].as_str()), (Some("Nova"), Some("manual")));
+        assert_eq!(contents(&app, &cookie, sent["id"].as_i64().unwrap()).await, [archive]);
+        finish_test(dir, app).await;
+    }
+
+    #[tokio::test]
+    async fn only_other_software_projects_are_deleted() {
+        let (dir, app, cookie) = test_app().await;
+        let library = dir.join("library");
+        let files: [(&str, Vec<u8>); 6] = [
+            ("Mix/Set Project/Set.als", b"a".to_vec()),
+            ("Mix/Morceau.rpp", b"r".to_vec()),
+            ("Mix/Autre.zip", zip_of(&[("Autre/Autre.cpr", b"c"), ("Autre/a.wav", b"w")])),
+            ("Mix/Song.flp", b"FLhd".to_vec()),
+            ("Mix/Beat.zip", zip_of(&[("Beat.flp", b"FLhd")])),
+            ("Mix/Banque.zip", zip_of(&[("Banque/Kicks/k.wav", b"k")])),
+        ];
+        for (rel, data) in &files {
+            std::fs::create_dir_all(library.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(library.join(rel), data).unwrap();
+        }
+        std::fs::create_dir_all(library.join("Seul")).unwrap();
+        std::fs::write(library.join("Seul/x.als"), b"x").unwrap();
+        scanned(&app).await;
+        let found = json(&app, &cookie, "GET", "/api/admin/foreign-projects", serde_json::Value::Null).await;
+        let rows = found.as_array().unwrap();
+        let mut paths: Vec<&str> = rows.iter().map(|r| r["path"].as_str().unwrap()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["Mix/Autre.zip", "Mix/Morceau.rpp", "Mix/Set Project/Set.als", "Seul/x.als"]);
+        // Un identifiant qui ne figure pas dans la liste n'efface rien.
+        let songs = json(&app, &cookie, "GET", "/api/samples?family=project", serde_json::Value::Null).await;
+        let mut ids: Vec<i64> = songs["items"].as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect();
+        ids.extend(rows.iter().map(|r| r["id"].as_i64().unwrap()));
+        let done = json(&app, &cookie, "POST", "/api/admin/foreign-projects", serde_json::json!({ "ids": ids })).await;
+        assert_eq!((done["removed"].as_u64(), done["failed"].as_array().map(Vec::len)), (Some(4), Some(0)));
+        for kept in ["Mix/Song.flp", "Mix/Beat.zip", "Mix/Banque.zip"] {
+            assert!(library.join(kept).is_file(), "{kept}");
+        }
+        for gone in ["Mix/Set Project", "Mix/Morceau.rpp", "Mix/Autre.zip", "Seul"] {
+            assert!(!library.join(gone).exists(), "{gone}");
+        }
+        let packs = json(&app, &cookie, "GET", "/api/packs", serde_json::Value::Null).await;
+        assert_eq!(packs.as_array().unwrap().len(), 1);
+        finish_test(dir, app).await;
+    }
+
     async fn finish_test(dir: PathBuf, app: Shared) {
         while app.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1313,6 +1419,48 @@ mod tests {
         while app.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn search_hides_dead_waves_and_gathers_copies() {
+        let (dir, app, cookie) = test_app().await;
+        let library = dir.join("library");
+        let kick = wav(500);
+        for (path, data) in [("A/Kick.wav", &kick[..]), ("B/Kick.wav", &kick[..]), ("A/Broken.wav", b"rien".as_slice()), ("A/Broken.mp3", b"rien".as_slice())] {
+            std::fs::create_dir_all(library.join(path).parent().unwrap()).unwrap();
+            std::fs::write(library.join(path), data).unwrap();
+        }
+        web_import(&app, &cookie, "Kit/Gone.wav", &wav(900)).await;
+        scanned(&app).await;
+        let (root, rel): (String, String) = app.db.lock().unwrap()
+            .query_row("SELECT root,rel_path FROM samples WHERE name='Gone'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(root, "up");
+        let gone = crate::storage::file_path(&app, &root, &rel);
+        let list = |query: String| {
+            let (app, cookie) = (app.clone(), cookie.clone());
+            async move {
+                let found = json(&app, &cookie, "GET", &format!("/api/samples?sort=name&dir=asc{query}"), serde_json::Value::Null).await;
+                let rows: Vec<(String, i64)> = found["items"].as_array().unwrap().iter()
+                    .map(|s| (format!("{}.{}", s["name"].as_str().unwrap(), s["ext"].as_str().unwrap()), s["copies"].as_i64().unwrap()))
+                    .collect();
+                assert_eq!(found["total"].as_u64(), Some(rows.len() as u64));
+                rows
+            }
+        };
+        let row = |name: &str, copies: i64| (name.to_string(), copies);
+        // Le WAV illisible disparaît, pas les autres formats ; les deux kicks identiques n'en font qu'un.
+        assert_eq!(list(String::new()).await, [row("Broken.mp3", 1), row("Gone.wav", 1), row("Kick.wav", 2)]);
+        let pack: i64 = app.db.lock().unwrap().query_row("SELECT pack_id FROM samples WHERE rel_path='B/Kick.wav'", [], |r| r.get(0)).unwrap();
+        assert_eq!(list(format!("&pack={pack}")).await, [row("Kick.wav", 1)]);
+        let kept = std::fs::read(&gone).unwrap();
+        std::fs::remove_file(&gone).unwrap();
+        scanned(&app).await;
+        assert_eq!(list(String::new()).await, [row("Broken.mp3", 1), row("Kick.wav", 2)]);
+        std::fs::write(&gone, kept).unwrap();
+        scanned(&app).await;
+        assert_eq!(list(String::new()).await.len(), 3);
+        finish_test(dir, app).await;
     }
 
     #[tokio::test]

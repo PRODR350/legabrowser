@@ -53,6 +53,9 @@ pub fn request(app: &Arc<App>, prune_all: bool) {
         if let Err(e) = index_library(&app, prune) {
             eprintln!("scan: {e:#}");
         }
+        if let Err(e) = check_presence(&app) {
+            eprintln!("présence: {e:#}");
+        }
         analyze_pending(&app);
     });
 }
@@ -170,7 +173,7 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
         "INSERT INTO samples(pack_id,root,rel_path,folder,filename,name,ext,size,mtime,
             bpm,bpm_src,key_note,key_mode,key_src,kind,kind_src,category,tags,added_at,family,plugins,genre)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
-         ON CONFLICT(root,rel_path) DO UPDATE SET size=?8, mtime=?9, status=0,
+         ON CONFLICT(root,rel_path) DO UPDATE SET size=?8, mtime=?9, status=0, missing=0,
             bpm=CASE WHEN bpm_src='user' THEN bpm ELSE ?10 END,
             bpm_src=CASE WHEN bpm_src='user' THEN bpm_src ELSE ?11 END,
             key_note=CASE WHEN key_src='user' THEN key_note ELSE ?12 END,
@@ -304,6 +307,33 @@ fn lib_covers(c: &Connection, images: &[(String, u64)]) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// Note les fichiers que le disque n'a plus : ils sont masqués sans rien perdre et reparaissent avec
+/// le fichier.
+pub fn check_presence(app: &App) -> anyhow::Result<()> {
+    let _library = app.scan.library.lock().unwrap();
+    let known: Vec<(i64, String, String, bool)> = app
+        .db
+        .lock()
+        .unwrap()
+        .prepare("SELECT id,root,rel_path,missing FROM samples")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let changed: Vec<(i64, bool)> = known
+        .iter()
+        .filter_map(|(id, root, rel, missing)| {
+            let gone = !storage::file_path(app, root, rel).is_file();
+            (gone != *missing).then_some((*id, gone))
+        })
+        .collect();
+    let mut c = app.db.lock().unwrap();
+    let tx = c.transaction()?;
+    for (id, gone) in changed {
+        tx.execute("UPDATE samples SET missing=?2 WHERE id=?1", params![id, gone])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn analyze_pending(app: &App) {
     let pending: Vec<(i64, String, String, String, String)> = {
         let c = app.db.lock().unwrap();
@@ -331,8 +361,10 @@ fn analyze_pending(app: &App) {
                     };
                     if let Err(e) = done {
                         eprintln!("analyse {rel}: {e:#}");
+                        // Disparu en cours de route (disque débranché) : absent, pas illisible.
+                        let state = if path.is_file() { "status=2" } else { "missing=1" };
                         let c = app.db.lock().unwrap();
-                        let _ = c.execute("UPDATE samples SET status=2 WHERE id=?1", [id]);
+                        let _ = c.execute(&format!("UPDATE samples SET {state} WHERE id=?1"), [id]);
                     }
                     app.scan.done.fetch_add(1, SeqCst);
                 }
@@ -355,7 +387,8 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
             key_mode=CASE WHEN key_note IS NULL THEN ?8 ELSE key_mode END,
             key_note=COALESCE(key_note,?7),
             artist=?9,
-            family=CASE WHEN ?10 THEN 'project' ELSE family END
+            family=CASE WHEN ?10 OR family='archive' AND EXISTS(
+                SELECT 1 FROM project_meta m WHERE m.sample_id=?1 AND m.artist<>'') THEN 'project' ELSE family END
          WHERE id=?1",
         params![
             id,
@@ -408,9 +441,7 @@ fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
         let new_bpm = (bpm.is_none() && is_loop)
             .then(|| analyze::detect_bpm(&d.mono, d.sample_rate))
             .flatten();
-        let new_key = (key_note.is_none() && !meta::DRUM_CATEGORIES.contains(&category.as_str()))
-            .then(|| analyze::detect_key(&d.mono, d.sample_rate))
-            .flatten();
+        let new_key = key_note.is_none().then(|| analyze::find_key(&d.mono, d.sample_rate, is_loop, &category)).flatten();
         anyhow::Ok((d, new_bpm, new_key, new_kind))
     })
     .map_err(|_| anyhow::anyhow!("décodage interrompu"))??;
@@ -434,7 +465,7 @@ fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
             d.peaks,
             new_bpm,
             new_key.map(|k| k.0),
-            new_key.map(|k| if k.1 { "min" } else { "maj" }),
+            new_key.and_then(|k| k.1).map(|minor| if minor { "min" } else { "maj" }),
             new_kind,
             playable
         ],

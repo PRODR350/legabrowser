@@ -504,6 +504,71 @@ pub fn detect_key(mono: &[f32], sr: u32) -> Option<(u8, bool)> {
     (best.2 >= 0.65).then_some((best.0, best.1))
 }
 
+/// Tonalité à afficher : majeure ou mineure pour une boucle, la seule note pour un son joué seul.
+/// Rien pour les sons sans hauteur ni pour les boucles de batterie.
+pub fn find_key(mono: &[f32], sr: u32, is_loop: bool, category: &str) -> Option<(u8, Option<bool>)> {
+    let drum = crate::meta::DRUM_CATEGORIES.contains(&category);
+    let chord = || (!drum).then(|| detect_key(mono, sr)).flatten().map(|k| (k.0, Some(k.1)));
+    if is_loop {
+        return chord();
+    }
+    if ["hat", "cymbal", "drums"].contains(&category) {
+        return None;
+    }
+    detect_note(mono, sr).map(|note| (note, None)).or_else(chord)
+}
+
+/// Note d'un son joué seul (kick, 808, note tenue) : hauteur suivie par la méthode YIN ; rien si le
+/// son est surtout du bruit ou ne se fixe sur aucune note.
+pub fn detect_note(mono: &[f32], sr: u32) -> Option<u8> {
+    const WINDOW: usize = 768;
+    const HOP: usize = 256;
+    // Réduit vers 11 kHz : les fondamentales cherchées restent sous 2 kHz.
+    let step = (sr / 11_000).max(1) as usize;
+    let rate = f64::from(sr) / step as f64;
+    let x: Vec<f32> = mono.chunks_exact(step).take((rate * 3.0) as usize).map(|c| c.iter().sum::<f32>() / step as f32).collect();
+    let (min_lag, max_lag) = ((rate / 2000.0) as usize, (rate / 30.0).ceil() as usize);
+    // L'attaque d'une frappe glisse en hauteur : sur un son assez long, elle est laissée de côté.
+    let mut at = if x.len() as f64 > 0.25 * rate { (0.04 * rate) as usize } else { 0 };
+    let mut frames = Vec::new();
+    let mut d = vec![0f32; max_lag + 2];
+    while at + WINDOW + max_lag + 1 <= x.len() {
+        let head = &x[at..at + WINDOW];
+        let level = (head.iter().map(|v| v * v).sum::<f32>() / WINDOW as f32).sqrt();
+        let mut sum = 0.0;
+        for lag in 1..=max_lag + 1 {
+            let diff: f32 = head.iter().zip(&x[at + lag..]).map(|(a, b)| (a - b) * (a - b)).sum();
+            sum += diff;
+            d[lag] = if sum > 0.0 { diff * lag as f32 / sum } else { 1.0 };
+        }
+        d[0] = 1.0;
+        let pitch = (min_lag.max(2)..=max_lag).find(|&l| d[l] < 0.15).map(|mut l| {
+            while l < max_lag && d[l + 1] < d[l] {
+                l += 1;
+            }
+            let (a, b, c) = (d[l - 1], d[l], d[l + 1]);
+            let denom = a - 2.0 * b + c;
+            let delta = if denom.abs() > 1e-9 { (0.5 * (a - c) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+            let midi = 69.0 + 12.0 * (rate / f64::from(l as f32 + delta) / 440.0).log2();
+            ((midi.round() as i64).rem_euclid(12) as usize, 1.0 - b.max(0.0))
+        });
+        frames.push((level, pitch));
+        at += HOP;
+    }
+    let loudest = frames.iter().fold(0f32, |m, f| m.max(f.0));
+    let mut notes = [0f32; 12];
+    let (mut total, mut voiced) = (0f32, 0f32);
+    for (level, pitch) in frames.into_iter().filter(|f| f.0 > 0.001 && f.0 >= 0.1 * loudest) {
+        total += level;
+        if let Some((note, clarity)) = pitch {
+            notes[note] += level * clarity;
+            voiced += level * clarity;
+        }
+    }
+    let (note, weight) = notes.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+    (*weight > 0.0 && *weight >= 0.6 * voiced && *weight >= 0.35 * total).then_some(note as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,6 +585,36 @@ mod tests {
             .collect();
         let bpm = detect_bpm(&x, sr).expect("tempo");
         assert!((bpm - 125.0).abs() < 0.5, "{bpm}");
+    }
+
+    #[test]
+    fn single_notes_and_noise() {
+        let sr = 44100u32;
+        let tone = |seconds: f32, f: &dyn Fn(f32) -> f32| -> Vec<f32> {
+            (0..(sr as f32 * seconds) as usize).map(|i| f(i as f32 / sr as f32)).collect()
+        };
+        // Kick : la hauteur chute de 175 Hz puis tient sur un la grave.
+        let kick = tone(0.45, &|t| {
+            let phase = 55.0 * t + 120.0 * 0.012 * (1.0 - (-t / 0.012).exp());
+            (std::f32::consts::TAU * phase).sin() * (-t / 0.18).exp()
+        });
+        assert_eq!(detect_note(&kick, sr), Some(9));
+        let saw = tone(0.8, &|t| 2.0 * (138.59 * t).fract() - 1.0);
+        assert_eq!(detect_note(&saw, sr), Some(1));
+        let bell = tone(0.3, &|t| (std::f32::consts::TAU * 1046.5 * t).sin() * 0.5);
+        assert_eq!(detect_note(&bell, sr), Some(0));
+        let mut state = 7u32;
+        let noise: Vec<f32> = (0..sr / 2)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 16) as f32 / 32768.0 - 1.0
+            })
+            .collect();
+        assert_eq!(detect_note(&noise, sr), None);
+        assert_eq!(detect_note(&vec![0.0; sr as usize], sr), None);
+        assert_eq!(find_key(&kick, sr, false, "kick"), Some((9, None)));
+        assert_eq!(find_key(&saw, sr, false, "hat"), None);
+        assert_eq!(find_key(&saw, sr, true, "drums"), None);
     }
 
     #[test]

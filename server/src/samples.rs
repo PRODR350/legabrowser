@@ -93,6 +93,10 @@ pub async fn audio(
     if s.family != "audio" {
         return Err(not_found());
     }
+    if !path.is_file() {
+        app.db.lock().unwrap().execute("UPDATE samples SET missing=1 WHERE id=?1", [id])?;
+        return Err(not_found());
+    }
     let state = playable(&app, id)?;
     if q.repair.is_some() && state == 0 {
         path = copy_of(&app, id, s.size, path).await?;

@@ -7,6 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, Row};
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Default)]
@@ -81,6 +82,8 @@ pub struct Sample {
     pub cover: bool,
     /// Genre saisi pour le pack, sinon celui que citent ses noms.
     pub genre: String,
+    /// Exemplaires identiques réunis sur cette ligne par la recherche.
+    pub copies: i64,
 }
 
 const FROM: &str = "FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN users u ON u.id=p.owner_id";
@@ -135,7 +138,8 @@ fn key_clause(sql: &mut Sql, keys: &[(u8, Option<bool>)]) {
     for (note, minor) in keys {
         match minor {
             Some(m) => {
-                parts.push("(s.key_note=? AND s.key_mode=?)");
+                // Une note seule (kick, 808…) convient aux deux modes.
+                parts.push("(s.key_note=? AND (s.key_mode=? OR s.key_mode IS NULL))");
                 values.push(Value::from(i64::from(*note)));
                 values.push(text(if *m { "min" } else { "maj" }));
             }
@@ -304,7 +308,7 @@ fn list(joined: &str) -> Vec<String> {
 fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
     let key_note: Option<u8> = r.get(17)?;
     let key_mode: Option<String> = r.get(18)?;
-    let key = key_note.zip(key_mode);
+    let key = key_note.map(|n| (n, key_mode.unwrap_or_default()));
     let tags: String = r.get(22)?;
     let owner_id: Option<i64> = r.get(26)?;
     Ok(Sample {
@@ -327,7 +331,7 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         bpm_src: r.get(16)?,
         key: key.as_ref().map(|(n, m)| meta::key_label(*n, m)),
         key_src: r.get(19)?,
-        camelot: key.as_ref().map(|(n, m)| meta::camelot(*n, m == "min")),
+        camelot: key.as_ref().filter(|k| !k.1.is_empty()).map(|(n, m)| meta::camelot(*n, m == "min")),
         kind: r.get(20)?,
         category: r.get(21)?,
         tags: list(&tags),
@@ -336,6 +340,7 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         downloads: r.get(25)?,
         cover: r.get(30)?,
         genre: r.get(31)?,
+        copies: 1,
         favorite: r.get(32)?,
         editable: user.may_edit(owner_id),
         family: r.get(27)?,
@@ -366,11 +371,52 @@ pub fn one(c: &Connection, user: &User, id: i64) -> Res<Sample> {
 
 const SORTED_BY_INDEX: i64 = 4000;
 
+/// Ni WAV illisible, ni fichier que le disque n'a plus.
+const SHOWN: &str = "NOT (s.missing OR s.ext='wav' AND s.status=2)";
+
+/// Un même son rangé plusieurs fois (nom, taille, durée et forme d'onde identiques) ne donne qu'une
+/// ligne : le favori d'abord, puis l'exemplaire dont la tonalité est connue. Rend les exemplaires à
+/// cacher et, pour ceux qui restent, leur nombre.
+fn twins(c: &Connection, user: &User, sql: &Sql) -> rusqlite::Result<(Vec<i64>, HashMap<i64, i64>)> {
+    const SAME: &str = "PARTITION BY s.size, s.name COLLATE NOCASE, s.ext, s.duration, s.peaks";
+    let query = format!(
+        "SELECT id,n,copies FROM (SELECT s.id AS id,
+            ROW_NUMBER() OVER ({SAME} ORDER BY
+                EXISTS(SELECT 1 FROM favorites f WHERE f.sample_id=s.id AND f.user_id={}) DESC, s.key_note IS NULL, s.id) AS n,
+            COUNT(*) OVER ({SAME}) AS copies
+         {FROM} WHERE {} AND s.family='audio' AND s.peaks IS NOT NULL) WHERE copies>1",
+        user.id,
+        sql.where_sql()
+    );
+    let (mut hidden, mut kept) = (Vec::new(), HashMap::new());
+    let mut st = c.prepare(&query)?;
+    let mut rows = st.query(params_from_iter(sql.params.iter()))?;
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        if r.get::<_, i64>(1)? == 1 {
+            kept.insert(id, r.get(2)?);
+        } else {
+            hidden.push(id);
+        }
+    }
+    Ok((hidden, kept))
+}
+
 pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filter>) -> Res<Json<serde_json::Value>> {
-    let sql = build(&user, &f);
+    let mut sql = build(&user, &f);
+    sql.add(SHOWN, []);
     let dir = if f.dir == "desc" { "DESC" } else { "ASC" };
     let seed = f.seed.parse::<i64>().unwrap_or(1).rem_euclid(100_000) + 7;
     let c = app.db.lock().unwrap();
+    // Un pack, un dossier ou une collection montrent tout ce qu'ils contiennent.
+    let mut copies = HashMap::new();
+    if f.pack.is_empty() && f.collection.is_empty() && f.folder.is_none() && f.ids.is_empty() {
+        let (hidden, kept) = twins(&c, &user, &sql)?;
+        if !hidden.is_empty() {
+            sql.add("s.id NOT IN (SELECT value FROM json_each(?))", [text(serde_json::json!(hidden).to_string())]);
+        }
+        copies = kept;
+    }
     let total: i64 = c.query_row(
         &format!("SELECT COUNT(*) {FROM} WHERE {}", sql.where_sql()),
         params_from_iter(sql.params.iter()),
@@ -397,7 +443,10 @@ pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filte
         _ => format!("{plus}s.name COLLATE NOCASE {dir}, s.id"),
     };
     let limit = f.limit.unwrap_or(100).clamp(1, 500);
-    let items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
+    let mut items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
+    for item in &mut items {
+        item.copies = copies.get(&item.id).copied().unwrap_or(1);
+    }
     Ok(Json(serde_json::json!({ "total": total, "items": items })))
 }
 
@@ -408,7 +457,8 @@ pub async fn get_one(State(app): State<Shared>, user: User, Path(id): Path<i64>)
 
 /// Valeurs d'une colonne avec leur effectif, par ordre alphabétique.
 fn counts(c: &Connection, user: &User, column: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
-    let sql = Sql::visible(user);
+    let mut sql = Sql::visible(user);
+    sql.add(SHOWN, []);
     c.prepare(&format!(
         "SELECT {column}, COUNT(*) {FROM} WHERE {} AND {column} IS NOT NULL GROUP BY 1 ORDER BY 1 COLLATE NOCASE",
         sql.where_sql()
@@ -421,7 +471,8 @@ fn counts(c: &Connection, user: &User, column: &str) -> rusqlite::Result<Vec<ser
 
 /// Effectifs d'une colonne contenant une liste ",a,b," : les 200 plus fréquents, rangés par nom.
 fn list_counts(c: &Connection, user: &User, column: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
-    let sql = Sql::visible(user);
+    let mut sql = Sql::visible(user);
+    sql.add(SHOWN, []);
     let mut found = std::collections::HashMap::<String, i64>::new();
     let mut st = c.prepare(&format!("SELECT {column} {FROM} WHERE {} AND {column}<>''", sql.where_sql()))?;
     let mut rows = st.query(params_from_iter(sql.params))?;

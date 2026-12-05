@@ -94,19 +94,46 @@ fn is_loop_package(path: &Path) -> anyhow::Result<bool> {
     Ok(formats::loop_package(&names).is_some())
 }
 
+/// ZIP ou RAR d'un seul tenant qui contient un projet FL, où qu'il soit rangé.
+pub fn holds_project(source: &Path) -> bool {
+    if !is_archive(source) || has_ext(source, "rar") && unrar::Archive::new(source).is_multipart() {
+        return false;
+    }
+    entries(source).is_ok_and(|names| {
+        names.iter().flatten().filter_map(|n| clean_path(n)).any(|p| formats::kept(&p) && has_ext(&p, "flp"))
+    })
+}
+
+/// Projet d'un autre logiciel emballé dans un ZIP ou un RAR d'un seul tenant.
+pub fn foreign_project(source: &Path) -> Option<String> {
+    if !is_archive(source) || has_ext(source, "rar") && unrar::Archive::new(source).is_multipart() {
+        return None;
+    }
+    let names = entries(source).ok()?;
+    let names: Vec<&str> = names.iter().flatten().map(String::as_str).collect();
+    let found = formats::foreign_package(&names)?;
+    found.rsplit(['/', '\\']).next().map(str::to_string)
+}
+
 pub struct Unpacker<'a> {
     /// Octets décompressés encore permis, tous ZIP confondus.
     pub budget: u64,
     pub entries: usize,
     /// Dossier de travail, hors du pack.
     pub work: &'a Path,
+    /// Envoi de projets : toute archive qui contient un FLP reste entière.
+    pub projects: bool,
 }
 
 impl Unpacker<'_> {
+    fn stays_whole(&self, source: &Path) -> anyhow::Result<bool> {
+        Ok(is_loop_package(source)? || self.projects && holds_project(source))
+    }
+
     /// Importe `source`, reçue sous le nom `rel`, dans `files`. `alone` : elle constitue tout le pack.
     /// Rend alors le nom de son dossier racine, quand il dit autre chose que celui de l'archive.
     pub fn import(&mut self, source: &Path, rel: &Path, pack: &str, alone: bool, files: &Path) -> anyhow::Result<Option<String>> {
-        if is_loop_package(source)? {
+        if self.stays_whole(source)? {
             let target = unique(files.join(rel));
             std::fs::create_dir_all(target.parent().unwrap())?;
             std::fs::rename(source, target)?;
@@ -212,7 +239,7 @@ impl Unpacker<'_> {
 
     /// Une archive rangée dans un pack s'ouvre à côté d'elle-même ; au moindre doute elle reste telle quelle.
     fn open_nested(&mut self, source: &Path, depth: u32) {
-        if is_loop_package(source).unwrap_or(true) {
+        if self.stays_whole(source).unwrap_or(true) {
             return;
         }
         let stem = stem(source);
@@ -286,7 +313,7 @@ mod tests {
                 ("__MACOSX/Neon Kit WAV/._k.wav", b"x"),
             ],
         );
-        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work, projects: false };
         unpacker.import(&pack, Path::new("Neon_Kit.zip"), "Neon Kit", true, &files).unwrap();
         for expected in ["Kicks/k.wav", "Demo/demo.flp", "Snares/s.wav", "Beat.zip"] {
             assert!(files.join(expected).is_file(), "{expected}");
@@ -296,6 +323,30 @@ mod tests {
         unpacker.import(&song, Path::new("My Song.zip"), "My Song", true, &files).unwrap();
         assert!(files.join("My Song.zip").is_file());
         assert!(!files.join("Song.flp").exists());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn project_zips_are_never_extracted() {
+        let work = std::env::temp_dir().join(format!("ls-unpack-{}", random_token()));
+        let files = work.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let versions = work.join("versions.zip");
+        zipped(&versions, &[("Beat/Beat.flp", b"1"), ("Beat/Beat 2.flp", b"2"), ("Beat/kick.wav", b"k")]);
+        let deep = work.join("deep.zip");
+        zipped(&deep, &[("Rendu/mix.wav", b"m"), ("Source/FL/Song.flp", b"p")]);
+        let lot = work.join("lot.zip");
+        zipped(&lot, &[("Lot/Deep.zip", &std::fs::read(&deep).unwrap()), ("Lot/Notes/a.txt", b"a")]);
+
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work, projects: false };
+        unpacker.import(&versions, Path::new("Beat.zip"), "Beat", true, &files).unwrap();
+        assert!(files.join("Beat.zip").is_file() && !files.join("Beat.flp").exists());
+
+        unpacker.projects = true;
+        unpacker.import(&lot, Path::new("Lot.zip"), "Lot", true, &files).unwrap();
+        assert!(files.join("Deep.zip").is_file() && !files.join("Deep").exists());
+        unpacker.import(&deep, Path::new("Song.zip"), "Song", true, &files).unwrap();
+        assert!(files.join("Song.zip").is_file() && !files.join("Source").exists());
         std::fs::remove_dir_all(work).unwrap();
     }
 
@@ -310,7 +361,7 @@ mod tests {
             let inner = std::fs::read(&pack).unwrap();
             zipped(&pack, &[(&format!("s{level}.wav"), b"s"), (&format!("Level {}.zip", level + 1), &inner)]);
         }
-        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work, projects: false };
         unpacker.import(&pack, Path::new("Pack.zip"), "Pack", true, &files).unwrap();
         assert!(files.join("Level 2/Level 3/Level 4/Level 5/s5.wav").is_file());
         std::fs::remove_dir_all(work).unwrap();
@@ -323,7 +374,7 @@ mod tests {
         std::fs::create_dir_all(&files).unwrap();
         let pack = work.join("pack.zip");
         zipped(&pack, &[("Neon Kit/Kicks/k.wav", b"k")]);
-        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work, projects: false };
         let root = unpacker.import(&pack, Path::new("vnd_77.zip"), "Maker - Neon Kit", true, &files).unwrap();
         assert!(root.is_none() && files.join("Kicks/k.wav").is_file());
         std::fs::remove_dir_all(work).unwrap();
@@ -337,7 +388,7 @@ mod tests {
             std::fs::create_dir_all(&files).unwrap();
             let pack = work.join(root).join("pack.zip");
             zipped(&pack, &[(&format!("{root}/KSHMR_Drums/k.wav"), b"k"), (&format!("{root}/KSHMR_Fills/f.wav"), b"f")]);
-            let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+            let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work, projects: false };
             let found = unpacker.import(&pack, Path::new("download_77.zip"), "download 77", true, &files).unwrap();
             assert_eq!(found.as_deref(), named.then_some(root));
             let inside = if named { files.clone() } else { files.join(root) };

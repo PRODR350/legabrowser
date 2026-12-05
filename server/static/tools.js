@@ -72,11 +72,12 @@ function fitProject() {
 }
 $('#fit-project').onclick = fitProject;
 
-const keyOf = (s) => s.key && { note: s.key.split(' ')[0], mode: s.key.endsWith('min') ? 'min' : 'maj' };
+// Une note seule (kick, 808…) n'a pas de mode.
+const keyOf = (s) => s.key && { note: s.key.split(' ')[0], mode: s.key.split(' ')[1] || '' };
 function adoptAsProject(s) {
   if (s.bpm) setTempo(Math.round(s.bpm));
   const key = keyOf(s);
-  if (key) { savePref('projectKey', key.note); savePref('projectMode', key.mode); }
+  if (key) { savePref('projectKey', key.note); if (key.mode) savePref('projectMode', key.mode); }
   showProject();
   toast(`Projet réglé sur ${[s.bpm && `${Math.round(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')}`);
 }
@@ -85,7 +86,7 @@ function similar(s) {
   if (s.kind) params.kind = s.kind;
   if (s.category && s.category !== 'autre') params.category = s.category;
   const key = keyOf(s);
-  if (key) Object.assign(params, { key: key.note, mode: key.mode, compatible: '1' });
+  if (key) Object.assign(params, { key: key.note }, key.mode && { mode: key.mode, compatible: '1' });
   if (s.bpm) Object.assign(params, { bpm_min: String(Math.floor(s.bpm * 0.94)), bpm_max: String(Math.ceil(s.bpm * 1.06)), bpm_double: '1' });
   applyFilters(params);
   showView('explore', true);

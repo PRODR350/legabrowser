@@ -94,6 +94,8 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         ("samples", "genre", "TEXT NOT NULL DEFAULT ''"),
         // 0 : l'original se lit ; 1 : écoute convertie ; 2 : original illisible, la copie réparée le remplace.
         ("samples", "playable", "INTEGER NOT NULL DEFAULT 0"),
+        // Le disque ne l'a plus : masqué des recherches jusqu'à son retour.
+        ("samples", "missing", "INTEGER NOT NULL DEFAULT 0"),
         // Dossier d'un pack importé ; vide : données internes du serveur.
         ("packs", "dir", "TEXT NOT NULL DEFAULT ''"),
         ("wanted", "claimed_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
@@ -151,6 +153,15 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
     if version < 2 {
         resort(c)?;
         c.pragma_update(None, "user_version", 2)?;
+    }
+    if version < 3 {
+        // Les tonalités trouvées à l'écoute sont recherchées à nouveau, one-shots et kicks compris,
+        // et les WAV jugés illisibles ont une seconde chance avant d'être masqués.
+        c.execute_batch(
+            "UPDATE samples SET key_note=NULL, key_mode=NULL, key_src=NULL WHERE key_src='audio';
+             UPDATE samples SET status=0 WHERE family='audio' AND (status=1 AND key_note IS NULL OR status=2 AND ext='wav');",
+        )?;
+        c.pragma_update(None, "user_version", 3)?;
     }
     Ok(())
 }

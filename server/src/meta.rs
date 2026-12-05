@@ -444,8 +444,9 @@ pub fn parse(rel_path: &str) -> NameMeta {
     NameMeta { bpm, key, kind, category, tags }
 }
 
+/// « A min » ; la note seule quand le mode est inconnu.
 pub fn key_label(note: u8, mode: &str) -> String {
-    format!("{} {}", NOTES[(note % 12) as usize], mode)
+    format!("{} {}", NOTES[(note % 12) as usize], mode).trim_end().to_string()
 }
 
 /// Code Camelot (roue harmonique).

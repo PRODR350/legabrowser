@@ -18,6 +18,7 @@ private:
 
     void open (const juce::String& address);
     void handle (const juce::String& message);
+    void handleChords (const juce::String& cmd, const juce::var& json, const juce::String& message);
     void startDrag (const juce::StringArray& paths);
     void toast (const juce::String& message);
     void notify (const juce::var& value);

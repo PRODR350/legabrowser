@@ -611,9 +611,31 @@ fn archive(path: &Path) -> io::Result<Info> {
     Ok(info)
 }
 
-/// Projet FL zippé (« zipped loop package ») : un seul FLP au premier niveau de l'archive, sans
-/// compter les dossiers qui emballent tout. Il reste en ZIP, FL l'ouvre tel quel.
+/// Projet d'un autre logiciel que FL Studio.
+pub fn is_foreign_project(ext: &str) -> bool {
+    ext != "flp" && PROJECT_EXT.contains(&ext)
+}
+
+/// Dans une archive sans aucun FLP, le projet d'un autre logiciel rangé au premier niveau. Les clips
+/// et packs Ableton, qui accompagnent des banques de sons, ne font pas d'une archive un projet.
+pub fn foreign_package<'a>(names: &[&'a str]) -> Option<&'a str> {
+    if names.iter().any(|n| extension(n) == "flp") {
+        return None;
+    }
+    top_level(names).into_iter().find(|n| {
+        let ext = extension(n);
+        is_foreign_project(&ext) && ext != "alc" && ext != "alp"
+    })
+}
+
+/// Projet FL zippé (« zipped loop package ») : un FLP (ou plusieurs versions) au premier niveau de
+/// l'archive, sans compter les dossiers qui emballent tout. Il reste en ZIP, FL l'ouvre tel quel.
 pub fn loop_package<'a>(names: &[&'a str]) -> Option<&'a str> {
+    top_level(names).into_iter().find(|n| extension(n) == "flp")
+}
+
+/// Fichiers d'une archive au premier niveau, sans compter les dossiers qui emballent tout.
+fn top_level<'a>(names: &[&'a str]) -> Vec<&'a str> {
     let files: Vec<(&'a str, Vec<&str>)> = names
         .iter()
         .filter(|n| !n.ends_with(['/', '\\']))
@@ -627,9 +649,7 @@ pub fn loop_package<'a>(names: &[&'a str]) -> Option<&'a str> {
         }
         depth += 1;
     }
-    let mut projects = files.iter().filter(|(_, p)| p.len() == depth + 1 && extension(p[depth]) == "flp");
-    let found = projects.next()?.0;
-    projects.next().is_none().then_some(found)
+    files.iter().filter(|(_, p)| p.len() == depth + 1).map(|f| f.0).collect()
 }
 
 /// Contenu d'un ZIP (nom, taille décompressée), sans rien extraire.
@@ -652,6 +672,16 @@ pub fn zip_entries(path: &Path) -> anyhow::Result<(Vec<(String, u64)>, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_other_software_projects_are_foreign() {
+        assert!(is_foreign_project("als") && is_foreign_project("rpp"));
+        assert!(!is_foreign_project("flp") && !is_foreign_project("wav"));
+        assert!(foreign_package(&["Set Project/Set.als", "Set Project/Samples/a.wav"]).is_some());
+        assert!(foreign_package(&["Set/Set.als", "Set/FL/Song.flp"]).is_none());
+        assert!(foreign_package(&["Kit/Kicks/k.wav", "Kit/Demo/demo.als", "Kit/info.txt"]).is_none());
+        assert!(foreign_package(&["Kit/Kicks/k.wav", "Kit/Kit.alp"]).is_none());
+    }
 
     #[test]
     fn packs_keep_everything_but_programs() {

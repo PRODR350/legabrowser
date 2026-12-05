@@ -217,9 +217,49 @@
         run('Effacer sessions échues et vieux journal', 'purge'),
         run('Lever les blocages de connexion', 'unlock'),
         run('Déconnecter tous les autres appareils', 'logout_all', 'Déconnecter tous les appareils sauf celui-ci ?'))),
+      foreignProjects(),
       panel('Sauvegarde', h('p', {}, 'Copie de la base : comptes, classement, favoris, collections et réglages, sans les fichiers audio. Elle contient les empreintes des mots de passe : garde-la en lieu sûr.'),
         h('div', { className: 'row' }, h('a', { className: 'button', href: '/api/admin/backup', download: '' }, 'Télécharger la base'))),
     ];
+  }
+
+  // La liste exacte d'abord ; l'effacement ne suit que la confirmation.
+  function foreignProjects() {
+    const list = h('div', { style: 'margin-top:8px' });
+    const search = async () => {
+      list.replaceChildren(h('p', { className: 'dim' }, 'Recherche…'));
+      const found = await api('/api/admin/foreign-projects').catch((e) => { list.replaceChildren(); throw e; });
+      if (!found.length) return list.replaceChildren(h('p', {}, 'Aucun projet d’un autre logiciel.'));
+      const chosen = new Set(found.map((f) => f.id));
+      const weight = () => found.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.size, 0);
+      const remove = button('', async () => {
+        if (!confirm(`Supprimer définitivement ${plural(chosen.size, 'fichier')} (${fmtSize(weight())}) du serveur ? Il n’y a ni corbeille ni retour en arrière.`)) return;
+        const done = await api('/api/admin/foreign-projects', 'POST', { ids: [...chosen] });
+        toast(plural(done.removed, 'projet supprimé', 'projets supprimés'));
+        await libraryChanged();
+        await search();
+        if (done.failed.length) list.prepend(h('p', { className: 'notice warn' }, `Impossible à supprimer : ${done.failed.join(' ; ')}`));
+      }, { className: 'danger' });
+      const count = () => {
+        remove.textContent = `Supprimer ${plural(chosen.size, 'fichier coché', 'fichiers cochés')} · ${fmtSize(weight())}`;
+        remove.disabled = !chosen.size;
+      };
+      const boxes = found.map((f) => {
+        const box = h('input', { type: 'checkbox', checked: true, onchange: () => { box.checked ? chosen.add(f.id) : chosen.delete(f.id); count(); } });
+        return [box, f.id, h('label', { className: 'check' }, box, h('span', {}, h('b', {}, f.path.split('/').pop()),
+          h('small', { className: 'dim block' }, [f.pack, f.owner, fmtSize(f.size), f.inside && `contient ${f.inside}`, f.path].filter(Boolean).join(' · '))))];
+      });
+      const all = (checked) => () => {
+        for (const [box, id] of boxes) { box.checked = checked; checked ? chosen.add(id) : chosen.delete(id); }
+        count();
+      };
+      count();
+      list.replaceChildren(h('div', { className: 'row' }, button('Tout cocher', all(true)), button('Tout décocher', all(false))),
+        h('div', { className: 'pick-list' }, ...boxes.map((b) => b[2])), h('div', { className: 'row' }, remove));
+    };
+    return panel('Projets d’autres logiciels',
+      h('p', {}, 'Cherche les projets Ableton, Cubase, Reaper, Pro Tools, Studio One, Bitwig, Reason ou Maschine, et les ZIP ou RAR qui n’emballent qu’un tel projet. Les projets FL Studio, leurs ZIP et les sons rangés à côté restent. Rien n’est effacé avant ta confirmation.'),
+      h('div', { className: 'row' }, button('Chercher', search)), list);
   }
 
   async function overview() {
@@ -363,7 +403,103 @@
 
   const libraryChanged = () => Promise.all([loadPacks(), loadFacets(), loadTree()]);
 
+  /* ---------- écoute d'un pack, pour reconnaître son genre ---------- */
+  const EARS = [
+    ['loop', 'Boucles', { family: 'audio', kind: 'loop' }],
+    ['all', 'Tous les sons', { family: 'audio' }],
+    ['oneshot', 'One-shots', { family: 'audio', kind: 'oneshot' }],
+    ['midi', 'MIDI', { family: 'midi' }],
+  ];
+  let ear = null; // le pack écouté
+
+  function listener(pack, after) {
+    let list = [], mode = 'loop', asked = 0;
+    const found = h('div', { className: 'ear-list' });
+    const info = h('small', { className: 'dim' });
+    const modes = EARS.map(([id, label]) => h('button', { type: 'button', className: 'mini', onclick: guard(() => load([id])) }, label));
+    const query = (params) => api(`/api/samples?${new URLSearchParams({ pack: pack.id, sort: 'random', seed: String(Math.floor(Math.random() * 1e5)), limit: '30', ...params })}`);
+    const place = (s) => s.rel_path.split('/').slice(0, -1).slice(-2).join(' / ');
+    const mark = () => found.querySelectorAll('[data-id]').forEach((b) => b.classList.toggle('on', Number(b.dataset.id) === current?.id));
+    // Essaie les familles dans l'ordre donné et garde la première qui contient quelque chose.
+    async function load(wanted) {
+      const turn = ++asked;
+      let answer = { total: 0, items: [] };
+      for (const id of wanted) {
+        mode = id;
+        answer = await query(EARS.find((e) => e[0] === id)[2]);
+        if (turn !== asked) return;
+        if (answer.total) break;
+      }
+      modes.forEach((b, i) => b.classList.toggle('on', EARS[i][0] === mode && (answer.total > 0 || wanted.length === 1)));
+      list = answer.items.filter(playableFile);
+      if (list.length) {
+        info.textContent = `${list.length} au hasard sur ${answer.total} · ↑ ↓ pour passer de l’un à l’autre, Espace pour la pause`;
+        found.replaceChildren(...list.map((s) => h('button', { type: 'button', 'data-id': s.id, title: s.rel_path, onclick: () => playSample(s, list) },
+          h('b', {}, s.name), h('small', { className: 'dim' }, [place(s), s.bpm && `${fmtBpm(s.bpm)} BPM`, s.key].filter(Boolean).join(' · ')))));
+        playSample(list[0], list);
+        return mark();
+      }
+      if (wanted.length === 1) {
+        info.textContent = 'Rien de ce type dans ce pack.';
+        return found.replaceChildren();
+      }
+      const others = await query({ sort: 'pack' });
+      if (turn !== asked) return;
+      info.textContent = `Rien à écouter : ${plural(others.total, 'fichier')} (presets, projets…). Leurs noms aident à reconnaître le genre.`;
+      found.replaceChildren(...others.items.map((s) => h('div', { title: s.rel_path }, h('b', {}, s.name), h('small', { className: 'dim' }, [place(s), `.${s.ext}`].filter(Boolean).join(' · ')))));
+    }
+    const stop = () => { if (list.some((s) => s.id === current?.id)) deck.pause(); };
+    const genre = h('input', { placeholder: 'Genre (ex : Trap, Drill)', list: 'genre-list', value: pack.genre || pack.genres.join(', '), 'aria-label': 'Genre du pack' });
+    const words = h('input', { placeholder: 'Mots-clés à ajouter (virgules)', 'aria-label': 'Mots-clés à ajouter' });
+    async function keep(next) {
+      const change = {};
+      const value = genre.value.trim();
+      if (value && value !== pack.genre) change.genre = value;
+      const add = words.value.split(',').map((x) => x.trim()).filter(Boolean);
+      if (add.length) change.add_tags = add;
+      if (Object.keys(change).length) {
+        await api('/api/admin/packs/bulk', 'POST', { ids: [pack.id], ...change });
+        if (change.genre) pack.genre = change.genre;
+        if (add.length) {
+          pack.tags = [...new Set([...add.map((x) => x.toLowerCase()), ...pack.tags])].slice(0, 8);
+          pack.tagged = pack.count;
+          words.value = '';
+        }
+        toast(`${pack.name} : étiqueté`);
+        guard(libraryChanged)();
+      } else if (!next) return toast('Rien à enregistrer');
+      await after(next);
+    }
+    for (const field of [genre, words]) field.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); guard(keep)(true); } };
+    const el = h('div', { className: 'ear' },
+      h('div', { className: 'row' }, ...modes, button('Autres au hasard', () => load([mode]), { className: 'mini' })),
+      info, found,
+      h('div', { className: 'ear-tag' }, genre, words,
+        button('Enregistrer et pack suivant', () => keep(true), { className: 'primary' }),
+        button('Enregistrer', () => keep(false))));
+    return {
+      pack, el, mark, stop,
+      start: () => load(['loop', 'all', 'midi']),
+      move(d) {
+        const at = list.findIndex((s) => s.id === current?.id);
+        const next = list[at < 0 ? 0 : at + d];
+        if (next) playSample(next, list);
+      },
+    };
+  }
+
+  new MutationObserver(() => ear?.mark()).observe($('#now'), { childList: true });
+  // Les flèches parcourent le pack écouté plutôt que la liste cachée de l'explorateur.
+  window.addEventListener('keydown', (e) => {
+    if (view !== 'admin' || !ear?.el.isConnected || $('#dialog').open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input,textarea,select')) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    ear.move(e.key === 'ArrowDown' ? 1 : -1);
+  }, true);
+
   async function tagging() {
+    ear = null;
     const [data, listed] = await Promise.all([api('/api/admin/packs'), api('/api/packs')]);
     const places = new Map(listed.map((p) => [p.id, p]));
     const owners = me.is_admin ? (await api('/api/admin/users')).users : [];
@@ -402,9 +538,26 @@
       const full = (await api('/api/packs')).find((p) => p.id === id);
       editPack(full, () => loadAdmin());
     };
+    let shown = [];
+    function listen(p) {
+      ear?.stop();
+      if (ear?.pack.id === p.id) {
+        ear = null;
+        return draw();
+      }
+      ear = listener(p, (next) => {
+        const following = next && shown[shown.findIndex((x) => x.id === p.id) + 1];
+        if (following) return listen(following);
+        if (next) toast('C’était le dernier pack de la liste');
+        draw();
+      });
+      draw();
+      ear.el.scrollIntoView({ block: 'nearest' });
+      return ear.start();
+    }
     function draw() {
       const q = filter.q.trim().toLowerCase();
-      const shown = data.packs.filter((p) => MISSING[filter.missing][1](p)
+      shown = data.packs.filter((p) => MISSING[filter.missing][1](p)
         && (!q || [p.name, p.genre, p.maker, p.owner || '', ...p.tags].join(' ').toLowerCase().includes(q)));
       const total = () => (count.textContent = `${plural(shown.length, 'pack affiché', 'packs affichés')} · ${plural(picked.size, 'coché')}`);
       const boxes = [];
@@ -423,10 +576,14 @@
           p.vendor ? p.vendor : p.maker ? h('i', { className: 'dim', title: 'Reconnu dans le nom' }, p.maker) : badge('manquant', 'warn'),
           p.tags.length ? h('div', { className: 'tags' }, p.tags.map((t) => badge(t)), h('small', { className: 'dim' }, `${p.tagged}/${p.count}`)) : badge('aucun', 'warn'),
           String(p.count),
-          button('Modifier', () => edit(p.id)),
+          h('div', { className: 'row nowrap' },
+            button(ear?.pack.id === p.id ? 'Fermer' : '▶ Écouter', () => listen(p), { className: ear?.pack.id === p.id ? 'primary' : '' }),
+            button('Modifier', () => edit(p.id))),
         ];
       });
       body.replaceChildren(table([all, 'Pack', 'Genre', 'Constructeur', 'Mots-clés', 'Fichiers', ''], rows, 'Aucun pack ne correspond.'));
+      const at = shown.findIndex((p) => p.id === ear?.pack.id);
+      if (at >= 0) body.querySelectorAll('tbody tr')[at].after(h('tr', {}, h('td', { colSpan: 7 }, ear.el)));
       total();
     }
     const search = h('input', { type: 'search', placeholder: 'Filtrer par nom, genre, constructeur, mot-clé…', value: filter.q, oninput: () => { filter.q = search.value; draw(); } });

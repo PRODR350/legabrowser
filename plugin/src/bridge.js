@@ -1,5 +1,7 @@
 // Présente à l'interface web le même pont que l'application Windows.
 window.LS_DESKTOP = true;
+// Ouvre ce qui n'existe que dans le plugin (générateur d'accords).
+window.LS_PLUGIN = true;
 window.ipc = { postMessage: (message) => window.__JUCE__.backend.emitEvent('ls', message) };
 
 window.LS_tempo = (bpm) => {
