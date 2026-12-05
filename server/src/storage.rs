@@ -41,7 +41,7 @@ pub fn forget_streams(app: &App) {
     }
 }
 
-/// Dossier libre pour un nouveau pack : absent, ou sans aucun fichier reconnu (reste d'un ancien).
+/// Dossier libre pour un nouveau pack : absent, ou sans autre chose que des images (reste d'un ancien).
 pub fn new_dir(library: &Path, name: &str, id: i64) -> PathBuf {
     let stem: String = clean_component(name).unwrap_or_default().chars().take(80).collect();
     let stem = stem.trim_end_matches(['.', ' ']);
@@ -57,7 +57,12 @@ pub fn is_free(path: &Path) -> bool {
         || (path.is_dir()
             && walkdir::WalkDir::new(path)
                 .into_iter()
-                .all(|e| e.is_ok_and(|e| !e.file_type().is_file() || !crate::scan::is_indexed(e.path()))))
+                .all(|e| {
+                    e.is_ok_and(|e| {
+                        let name = Path::new(e.file_name());
+                        !e.file_type().is_file() || !crate::formats::kept(name) || crate::covers::is_image(name)
+                    })
+                }))
 }
 
 /// Dossiers des packs importés : l'analyse du dossier principal les laisse de côté.

@@ -2,7 +2,7 @@
 
 use crate::auth::User;
 use crate::search::Sql;
-use crate::unpack::bare;
+use crate::unpack::{bare, PARTS};
 use rusqlite::{params_from_iter, Connection};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -39,6 +39,34 @@ impl Pack {
     pub fn named(&self, name: &str) -> bool {
         same_name(&self.name, name) || same_name(&self.folder, name)
     }
+}
+
+/// Mots qui, en plus des rubriques, ne disent pas de quel pack il s'agit.
+const VAGUE: &str = "build up buildup buildups full crunches punches attacks enhancers beats bars misc other others autres divers \
+nouveau dossier fichiers du de new folder download downloads vol volume cd disc part";
+
+/// Un nom qui ne désigne aucun pack, comme « Kicks » ou « Build Up 01 ».
+pub fn vague(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let mut words = name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty());
+    words.all(|w| PARTS.split_whitespace().chain(VAGUE.split_whitespace()).any(|v| v == w))
+}
+
+/// Un nom sans les mots qui varient d'un téléchargement à l'autre ; les numéros restent.
+fn loose_name(name: &str) -> String {
+    const NOISE: &str = "pack packs sample samples the copy copie final wav wavs";
+    let name = name.to_lowercase();
+    let words = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !NOISE.split(' ').any(|n| n == *w));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Un pack présent sous un nom proche, sans être tout à fait le même.
+pub fn near<'a>(packs: &'a [Pack], name: &str) -> Option<&'a Pack> {
+    let wanted = loose_name(name);
+    if wanted.is_empty() {
+        return None;
+    }
+    packs.iter().find(|p| !p.named(name) && (loose_name(&p.name) == wanted || loose_name(&p.folder) == wanted))
 }
 
 /// Les packs que voit l'utilisateur, avec leurs fichiers.
@@ -249,6 +277,20 @@ mod tests {
 
     fn incoming(files: &[(&str, u64)]) -> Vec<Incoming> {
         files.iter().map(|(p, s)| (p.to_string(), *s)).collect()
+    }
+
+    #[test]
+    fn doubtful_names_are_noticed() {
+        for name in ["Kicks", "Build Up 01", "Drum Loops", "808", "Nouveau dossier (2)", "Fichiers du 05-12-2026", "Vol 3"] {
+            assert!(vague(name), "{name}");
+        }
+        for name in ["Neon Drums", "OPS - Hardstyle Fills (Vol. 1)", "Cymatics Lofi"] {
+            assert!(!vague(name), "{name}");
+        }
+        let packs = [pack(1, "Neon Drums", 2, true, &[("a.wav", 1)]), pack(2, "Dusk Vol 1", 2, true, &[("a.wav", 1)])];
+        assert_eq!(near(&packs, "Neon Drums Sample Pack").map(|p| p.id), Some(1));
+        assert_eq!(near(&packs, "neon-drums").map(|p| p.id), None);
+        assert_eq!(near(&packs, "Dusk Vol 2").map(|p| p.id), None);
     }
 
     #[test]

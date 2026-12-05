@@ -180,40 +180,60 @@
     </section>
 
     <section id="view-beat" hidden>
-      <h2>Boîte à rythmes</h2>
-      <div class="beat-row">
+      <div class="bx-top">
+        <h2>Boîte à rythmes</h2>
         <select id="beat-song" aria-label="Rythme ouvert"></select>
         <button type="button" id="beat-new">Nouveau</button>
         <button type="button" id="beat-copy">Dupliquer</button>
         <button type="button" id="beat-rename">Renommer</button>
         <button type="button" id="beat-delete">Supprimer</button>
         <span class="grow"></span>
-        <button type="button" id="beat-kit">Kit au hasard</button>
-        <button type="button" id="beat-clear">Tout vider</button>
         <button type="button" id="beat-undo" title="Annuler (Ctrl+Z)">Annuler</button>
         <button type="button" id="beat-redo" title="Rétablir (Ctrl+Y)">Rétablir</button>
       </div>
-      <div class="beat-row">
-        <button type="button" id="beat-play" class="primary">Lecture</button>
-        <label>Tempo <input id="beat-tempo" type="number" min="40" max="300"></label>
-        <label>Tonalité <select id="beat-key"></select></label>
-        <label>Gamme <select id="beat-scale"></select></label>
-        <label>Style <select id="beat-style"></select></label>
-        <label>Swing <input id="beat-swing" type="range" min="0" max="0.6" step="0.01" value="0"></label>
+      <div class="bx-transport">
+        <button type="button" id="beat-play" class="primary" title="Espace">▶ Lecture</button>
+        <div class="bx-tempo">
+          <button type="button" id="beat-slower" aria-label="Moins vite">−</button>
+          <input id="beat-tempo" type="number" min="40" max="300" step="any" aria-label="Tempo">
+          <button type="button" id="beat-faster" aria-label="Plus vite">+</button>
+          <span>BPM</span>
+          <button type="button" id="beat-tap" title="Clique en rythme">Tap</button>
+        </div>
+        <div class="bx-bars"><span>Mesures</span><div id="beat-bars"></div></div>
+        <label class="bx-swing">Swing <input id="beat-swing" type="range" min="0" max="0.6" step="0.01" value="0"></label>
       </div>
-      <div class="beat-row">
-        <label>Mesures <select id="beat-bars" title="Longueur du motif"></select></label>
-        <button type="button" id="beat-double" title="Doubler les mesures">×2</button>
-        <span id="beat-region" class="dim"></span>
-        <span class="grow"></span>
-        <button type="button" id="beat-zoom-out" title="Dézoomer (Ctrl+molette)">−</button>
-        <button type="button" id="beat-zoom-in" title="Zoomer (Ctrl+molette)">+</button>
-        <button type="button" id="beat-zoom-fit" title="Voir toutes les mesures">Ajuster</button>
-        <button type="button" id="beat-help">Raccourcis</button>
-      </div>
-      <div id="beat-grid"></div>
-      <div class="beat-row"><select id="beat-add" aria-label="Ajouter une piste"></select></div>
-      <div id="beat-editor"></div>
+      <section class="bx-card">
+        <header><h3><b>1</b>Genre</h3><span class="dim">Un clic pose le motif et le tempo du genre</span></header>
+        <div id="beat-genres"></div>
+        <div id="beat-patterns" class="bx-line"></div>
+      </section>
+      <section class="bx-card">
+        <header>
+          <h3><b>2</b>Drums</h3>
+          <span class="grow"></span>
+          <button type="button" id="beat-random-drums" class="primary" title="Nouveaux sons et nouveau rythme (D)">🎲 Drums au hasard</button>
+          <button type="button" id="beat-random-kit">🎲 Sons seuls</button>
+          <button type="button" id="beat-random-pattern">🎲 Rythme seul</button>
+          <button type="button" id="beat-clear">Vider</button>
+        </header>
+        <div id="beat-pages" class="bx-line"></div>
+        <div id="beat-grid"></div>
+        <div id="beat-row-settings"></div>
+        <div class="bx-line"><select id="beat-add" aria-label="Ajouter une piste"></select></div>
+      </section>
+      <section class="bx-card">
+        <header>
+          <h3><b>3</b>Lead en boucle</h3>
+          <span class="grow"></span>
+          <button type="button" id="beat-random-lead" class="primary" title="Une boucle mélodique au hasard (L)">🎲 Lead au hasard</button>
+          <button type="button" id="beat-choose-lead">Choisir…</button>
+          <button type="button" id="beat-remove-lead">Retirer</button>
+        </header>
+        <div id="beat-filters" class="bx-line"></div>
+        <div id="beat-lead"></div>
+        <div id="beat-picker" hidden></div>
+      </section>
       <div class="beat-row">
         <select id="beat-reps" aria-label="Nombre de tours exportés"><option value="1">1 tour</option><option value="2">2 tours</option><option value="4" selected>4 tours</option><option value="8">8 tours</option></select>
         <button type="button" id="beat-save">Ajouter à ma bibliothèque</button>
@@ -221,7 +241,7 @@
         <button type="button" id="beat-mid">Télécharger le MIDI</button>
         <button type="button" id="beat-saved" class="link" hidden>Voir le fichier</button>
       </div>
-      <p class="dim">Boucle wav (lead, voix…) : clique sur le son d’une piste et choisis-la, elle tourne telle quelle. Clic gauche : poser ; clic droit : gommer ; <kbd>Ctrl</kbd> + molette : zoom ; <kbd>Espace</kbd> : lecture ou arrêt ; <kbd>?</kbd> : tous les raccourcis. Clic droit sur un son de la bibliothèque › « Mettre dans la boîte à rythmes ».</p>
+      <p class="dim">Clic : poser ou retirer un coup, en glissant pour en peindre plusieurs ; <kbd>Maj</kbd> + clic : coup léger ; clic droit : gommer ; <kbd>Alt</kbd> + molette : force du coup. <kbd>Espace</kbd> : lecture ou arrêt ; <kbd>D</kbd> : drums au hasard ; <kbd>L</kbd> : lead au hasard. Clic droit sur un son de la bibliothèque › « Mettre dans la boîte à rythmes ».</p>
     </section>
 
     <section id="view-wanted" hidden>

@@ -129,16 +129,27 @@ impl Unpacker<'_> {
         let mut kept: HashMap<usize, Vec<PathBuf>> = HashMap::new();
         for (i, name) in entries.iter().enumerate() {
             let Some(rel) = name.as_deref().and_then(clean_path) else { continue };
-            if scan::is_indexed(&rel) || covers::is_image(&rel) {
+            if formats::kept(&rel) {
                 kept.insert(i, rel.iter().map(PathBuf::from).collect());
             }
         }
+        // Seuls les sons et les images disent quel dossier n'est qu'une enveloppe.
+        let leading: Vec<&Vec<PathBuf>> = kept
+            .values()
+            .filter(|k| k.last().is_some_and(|f| scan::is_indexed(f) || covers::is_image(f)))
+            .collect();
         let mut skip = 0;
-        while let Some(first) = kept.values().next().and_then(|k| k.get(skip)).cloned() {
-            if !redundant(&first.to_string_lossy(), names) || !kept.values().all(|k| k.len() > skip + 1 && k[skip] == first) {
+        while let Some(first) = leading.first().and_then(|k| k.get(skip)) {
+            if !redundant(&first.to_string_lossy(), names) || !leading.iter().all(|k| k.len() > skip + 1 && k[skip] == *first) {
                 break;
             }
             skip += 1;
+        }
+        let wrapper: Vec<PathBuf> = leading.first().map_or_else(Vec::new, |k| k[..skip].to_vec());
+        for parts in kept.values_mut() {
+            if parts.len() > skip && parts.starts_with(&wrapper) {
+                parts.drain(..skip);
+            }
         }
         let mut written = Vec::new();
         if has_ext(source, "rar") {
@@ -152,7 +163,7 @@ impl Unpacker<'_> {
                 archive = match kept.get(&i) {
                     Some(parts) => {
                         self.spend(header.entry().unpacked_size)?;
-                        let target = self.reserve(dest, &parts[skip..])?;
+                        let target = self.reserve(dest, &parts[..])?;
                         let next = header.extract_to(&target)?;
                         // Un lien symbolique pourrait désigner un fichier hors du pack.
                         if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
@@ -171,7 +182,7 @@ impl Unpacker<'_> {
             for i in 0..entries.len() {
                 let Some(parts) = kept.get(&i) else { continue };
                 let mut entry = archive.by_index(i)?;
-                let target = self.reserve(dest, &parts[skip..])?;
+                let target = self.reserve(dest, &parts[..])?;
                 let size = std::io::copy(&mut (&mut entry).take(self.budget + 1), &mut File::create(&target)?)?;
                 self.spend(size)?;
                 written.push(target);
@@ -182,7 +193,7 @@ impl Unpacker<'_> {
                 self.open_nested(inner, depth + 1);
             }
         }
-        Ok(written.len())
+        Ok(written.iter().filter(|f| scan::is_indexed(f) || covers::is_image(f)).count())
     }
 
     fn reserve(&mut self, dest: &Path, parts: &[PathBuf]) -> anyhow::Result<PathBuf> {

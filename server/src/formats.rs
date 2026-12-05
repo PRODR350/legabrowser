@@ -11,7 +11,8 @@ const PRESET_EXT: &[&str] = &[
     "nmsv", "nksf", "nksfx", "nki", "nkm", "nkb", "ens", "ism", "nrkt", "ksd", "nfm8", "h2p", "h4p",
     "syx", "sf2", "sf3", "sfz", "dspreset", "dslibrary", "exs", "adg", "adv", "ffp", "vpreset", "spf",
     "spf2", "sbf", "phaseplant", "phasebank", "multipass", "pgtx", "prt_omn", "mlt_omn", "bwpreset",
-    "mxsnd", "mxgrp", "mxfx", "repatch", "pst", "helm", "nxp", "preset",
+    "mxsnd", "mxgrp", "mxfx", "repatch", "pst", "helm", "nxp", "preset", "wt", "gig", "xpm", "xpn",
+    "xtd", "akp", "pgm", "kmp", "amxd", "rx2", "rex", "mxp", "tfx", "prst", "vitallfo",
 ];
 const MIDI_EXT: &[&str] = &[
     "mid", "midi", "rmi", "kar", "fsc", "musicxml", "mxl", "mscz", "mscx", "gp", "gp3", "gp4", "gp5",
@@ -31,7 +32,32 @@ const BY_EXT: &[(&str, &str)] = &[
     ("phasebank", "Phase Plant"), ("multipass", "Multipass"), ("pgtx", "Pigments"),
     ("prt_omn", "Omnisphere"), ("mlt_omn", "Omnisphere"), ("bwpreset", "Bitwig"), ("mxsnd", "Maschine"),
     ("mxgrp", "Maschine"), ("mxfx", "Maschine"), ("repatch", "Reason"), ("helm", "Helm"), ("nxp", "Nexus"),
+    ("xpm", "MPC"), ("xpn", "MPC"), ("amxd", "Max for Live"), ("gig", "GigaStudio"), ("rx2", "ReCycle"),
+    ("rex", "ReCycle"), ("vitallfo", "Vital"),
 ];
+
+/// Jamais gardés : programmes, installeurs, scripts et raccourcis qu'un pack partagé ferait lancer.
+const REFUSED_EXT: &str = "exe msi msix msp dll com scr pif bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta cpl jar \
+lnk reg inf sys drv ocx apk app dmg pkg mpkg deb rpm sh command so dylib vst vst3 component aaxplugin clap iso img \
+msc scf url library-ms search-ms chm";
+const BUNDLE_EXT: &str = "app vst vst3 component aaxplugin clap pkg mpkg";
+
+/// Un fichier à garder avec son pack, qu'il soit listé ou non (notes, échantillons Kontakt…).
+pub fn kept(path: &Path) -> bool {
+    let mut parts = path.iter().map(|p| p.to_string_lossy()).peekable();
+    while let Some(part) = parts.next() {
+        let last = parts.peek().is_none();
+        // Un plugin macOS est un dossier : son extension le trahit aussi.
+        let list = if last { REFUSED_EXT } else { BUNDLE_EXT };
+        let refused = part.rsplit_once('.').is_some_and(|(_, ext)| list.split_whitespace().any(|r| r.eq_ignore_ascii_case(ext)));
+        let junk = part.starts_with('.') || crate::packs::is_mac_junk(&part)
+            || last && ["thumbs.db", "ehthumbs.db", "desktop.ini"].iter().any(|n| n.eq_ignore_ascii_case(&part));
+        if refused || junk {
+            return false;
+        }
+    }
+    path.file_name().is_some()
+}
 
 /// Noms cherchés dans les dossiers quand le format est commun à plusieurs plugins.
 const KNOWN: &[(&str, &str)] = &[
@@ -626,6 +652,16 @@ pub fn zip_entries(path: &Path) -> anyhow::Result<(Vec<(String, u64)>, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_keep_everything_but_programs() {
+        for name in ["Samples/a.ncw", "Docs/manual.pdf", "readme", "Presets/x.fxp", "www.vendor.com/info.txt", "art.png", "bank.bin"] {
+            assert!(kept(Path::new(name)), "{name}");
+        }
+        for name in ["Setup.exe", "run.BAT", "a/b.lnk", "Serum.vst3/Contents/x.bin", "Tool.app/Info.plist", ".DS_Store", "x/Thumbs.db", "__MACOSX/a.wav", "disk.iso"] {
+            assert!(!kept(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn families_and_plugins() {

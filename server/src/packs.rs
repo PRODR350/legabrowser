@@ -7,6 +7,7 @@ use crate::dedup;
 use crate::layout;
 use crate::meta;
 use crate::error::{bad, forbidden, not_found, AppError, Res};
+use crate::formats;
 use crate::policy::{audit, Origin};
 use crate::samples::{attachment, note_download, serve};
 use crate::scan::{self, Found};
@@ -28,7 +29,7 @@ use std::io::{Read, SeekFrom, Write};
 use std::path::{Path as FsPath, PathBuf};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-pub const MAX_ENTRIES: usize = 20_000;
+pub const MAX_ENTRIES: usize = 100_000;
 
 /// Dossier de métadonnées que macOS glisse dans ses archives.
 pub fn is_mac_junk(name: &str) -> bool {
@@ -229,13 +230,13 @@ struct Intake {
 impl Intake {
     /// Où écrire un fichier reçu ; rien pour un type ignoré.
     fn place(&mut self, staging: &FsPath, rel: Option<PathBuf>, keep_zip: bool) -> Res<Option<PathBuf>> {
-        let Some(rel) = rel.filter(|r| scan::is_indexed(r) || covers::is_image(r)) else { return Ok(None) };
+        let Some(rel) = rel.filter(|r| formats::kept(r)) else { return Ok(None) };
         self.files += 1;
         if self.files > MAX_ENTRIES {
             return Err(bad("Trop de fichiers"));
         }
         let open = !keep_zip && unpack::is_archive(&rel);
-        self.loose += usize::from(!open && !covers::is_image(&rel));
+        self.loose += usize::from(!open && scan::is_indexed(&rel));
         // Les archives gardent leur nom : les volumes d'un RAR se retrouvent entre eux.
         let target = unique(staging.join(if open { "archives" } else { "files" }).join(&rel));
         std::fs::create_dir_all(target.parent().unwrap())?;
@@ -344,10 +345,14 @@ fn unfold(up: &Upload, staging: &FsPath) -> Res<Vec<(Upload, PathBuf)>> {
     let left = staged_files(&staged);
     if left.iter().any(|f| scan::is_indexed(FsPath::new(&f.0))) {
         parts.push((up.clone(), staged));
-    } else if let [(_, only)] = parts.as_slice() {
-        // La pochette et les notes posées au-dessus suivent le seul pack.
+    } else {
+        // La pochette et les notes posées autour suivent le pack le plus proche.
         for (rel, _) in left {
-            let target = unique(only.join(FsPath::new(&rel).file_name().unwrap_or_default()));
+            let shared = |root: &str| rel.split('/').zip(root.split('/')).take_while(|(a, b)| a == b).count();
+            let near = (0..parts.len()).rev().max_by_key(|i| shared(&roots[*i].path)).unwrap_or(0);
+            let inside: PathBuf = rel.split('/').skip(shared(&roots[near].path)).collect();
+            let target = unique(parts[near].1.join(inside));
+            std::fs::create_dir_all(target.parent().unwrap())?;
             storage::move_path(&staged.join(&rel), &target)?;
         }
     }
@@ -372,6 +377,7 @@ fn publish_all(app: &Shared, user: &User, up: &Upload, staging: &FsPath) -> Res<
             None => all = Some(done),
             Some(sum) => {
                 sum.count += done.count;
+                sum.extras += done.extras;
                 sum.skipped += done.skipped;
                 sum.left += done.left;
                 sum.checked += done.checked;
@@ -492,6 +498,29 @@ struct Published {
     missing: usize,
     /// Packs tirés de l'envoi ; `id` désigne le premier.
     packs: usize,
+    /// Fichiers annexes ajoutés, gardés dans le pack sans être listés.
+    extras: usize,
+}
+
+/// Fichier gardé avec le pack sans y être listé, images mises à part.
+fn is_extra(rel: &str) -> bool {
+    let path = FsPath::new(rel);
+    formats::kept(path) && !scan::is_indexed(path) && !covers::is_image(path)
+}
+
+/// Fichiers annexes de l'envoi que le dossier du pack a déjà (même nom, même taille).
+fn held(dir: &FsPath, files: &[(usize, String, u64)]) -> HashSet<usize> {
+    let key = |rel: &str, size| (rel.rsplit('/').next().unwrap_or(rel).to_lowercase(), size);
+    let mut have: HashMap<(String, u64), usize> = HashMap::new();
+    for (rel, size) in staged_files(dir).iter().filter(|f| is_extra(&f.0)) {
+        *have.entry(key(rel, *size)).or_default() += 1;
+    }
+    files
+        .iter()
+        .filter(|f| is_extra(&f.1))
+        .filter(|f| have.get_mut(&key(&f.1, f.2)).is_some_and(|n| *n > 0 && { *n -= 1; true }))
+        .map(|f| f.0)
+        .collect()
 }
 
 /// Fichiers reçus, en chemins relatifs à `/`.
@@ -509,7 +538,7 @@ fn staged_files(dir: &FsPath) -> Vec<(String, u64)> {
 }
 
 /// Ajoute à un pack importé les fichiers restés en attente ; renvoie le nombre de nouveautés indexées.
-fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: &[(&str, &str)], staged: &FsPath) -> Res<usize> {
+fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: &[(&str, &str)], staged: &FsPath) -> Res<(usize, usize)> {
     let (root, prefix, dest) = if pack.uploaded {
         ("up", pack.id.to_string(), storage::pack_dir(app, pack.id))
     } else {
@@ -523,18 +552,23 @@ fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: 
         if covers::is_image(&source) && images.iter().any(|(r, s)| *s == size && dedup::same_content(&source, &dest.join(r))) {
             continue;
         }
-        moves.push((source, dedup::place(&rel, upload, pack, pairs)));
+        let placed = dedup::place(&rel, upload, pack, pairs);
+        if is_extra(&rel) && clean_path(&placed).is_some_and(|p| dedup::same_content(&source, &dest.join(p))) {
+            continue;
+        }
+        moves.push((source, placed));
     }
     // Une analyse en cours effacerait les entrées ajoutées après son parcours.
     let _scan = app.scan.library.lock().unwrap();
     let mut c = app.db.lock().unwrap();
     let tx = c.transaction()?;
-    let mut count = 0;
+    let (mut count, mut extras) = (0, 0);
     for (source, rel) in moves {
         let target = unique(dest.join(clean_path(&rel).ok_or_else(|| bad("Chemin refusé"))?));
         std::fs::create_dir_all(target.parent().unwrap())?;
         storage::move_path(&source, &target)?;
         if !scan::is_indexed(&target) {
+            extras += usize::from(!covers::is_image(&target));
             continue;
         }
         let inside = target.strip_prefix(&dest).map_err(|_| bad("Chemin refusé"))?;
@@ -549,10 +583,10 @@ fn complete(app: &Shared, user: &User, upload: &str, pack: &dedup::Pack, pairs: 
     }
     tx.execute("UPDATE packs SET cover=?1 WHERE id=?2", params![covers::find(&dest), pack.id])?;
     tx.commit()?;
-    Ok(count)
+    Ok((count, extras))
 }
 
-fn create(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<(i64, usize)> {
+fn create(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<(i64, usize, usize)> {
     if list_files(staged, "x").is_empty() {
         return Err(bad("Aucun fichier reconnu"));
     }
@@ -573,7 +607,7 @@ fn create(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<(i64, 
     }
     tx.execute("UPDATE packs SET cover=?1 WHERE id=?2", params![covers::find(&dest), id])?;
     tx.commit()?;
-    Ok((id, files.len()))
+    Ok((id, files.len(), staged_files(&dest).iter().filter(|f| is_extra(&f.0)).count()))
 }
 
 /// Place restante pour les imports de ce compte, en octets ; rien : sans limite.
@@ -649,8 +683,8 @@ fn publish(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<Publi
         dedup::same_content(&staged.join(&incoming[i].0), &storage::file_path(app, &e.root, &e.rel))
     });
     let skipped = matched.iter().flatten().count();
-    let done = |pack: &dedup::Pack, count, left| {
-        Ok(Published { id: pack.id, name: pack.name.clone(), count, skipped, existing: true, left, checked: 0, missing: 0, packs: 1 })
+    let done = |pack: &dedup::Pack, count, left, extras| {
+        Ok(Published { id: pack.id, name: pack.name.clone(), count, skipped, existing: true, left, checked: 0, missing: 0, packs: 1, extras })
     };
     let private = up.visibility == "private";
     let others = app.policy().merge_others;
@@ -666,20 +700,20 @@ fn publish(app: &Shared, user: &User, up: &Upload, staged: &FsPath) -> Res<Publi
             .zip(&matched)
             .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
             .collect();
-        let count = complete(app, user, &up.name, pack, &pairs, staged)?;
-        return done(pack, count, 0);
+        let (count, extras) = complete(app, user, &up.name, pack, &pairs, staged)?;
+        return done(pack, count, 0, extras);
     }
     if let Some(pack) = found.first().filter(|_| skipped == incoming.len()) {
         give_genre(app, user, pack.id, pack.owner, &up.genre)?;
-        return done(pack, 0, 0);
+        return done(pack, 0, 0, 0);
     }
     // Jamais de copie « (2) » d'un pack du même nom sans qu'on l'ait demandé.
     if let Some(pack) = found.iter().find(|p| p.named(&up.name)).filter(|_| !up.force) {
-        return done(pack, 0, incoming.len() - skipped);
+        return done(pack, 0, incoming.len() - skipped, 0);
     }
     within_quota(app, user, staged)?;
-    let (id, count) = create(app, user, up, staged)?;
-    Ok(Published { id, name: up.name.clone(), count, skipped, existing: false, left: 0, checked: 0, missing: 0, packs: 1 })
+    let (id, count, extras) = create(app, user, up, staged)?;
+    Ok(Published { id, name: up.name.clone(), count, skipped, existing: false, left: 0, checked: 0, missing: 0, packs: 1, extras })
 }
 
 /// Dernière comparaison : chaque fichier annoncé par le pack est bien sur le disque.
@@ -776,8 +810,11 @@ fn compare(app: &Shared, user: &User, probe: Probe) -> Res<serde_json::Value> {
         .iter()
         .enumerate()
         .filter_map(|(i, (path, size))| {
-            let path = clean_path(path)?.to_string_lossy().replace('\\', "/");
-            Some((i, path, *size))
+            let path = clean_path(path).filter(|p| formats::kept(p))?;
+            if path.extension().is_some_and(|x| app.policy().blocks(&x.to_string_lossy())) {
+                return None;
+            }
+            Some((i, path.to_string_lossy().replace('\\', "/"), *size))
         })
         .collect();
     let incoming: Vec<(String, u64)> = files.iter().filter(|f| scan::is_indexed(FsPath::new(&f.1))).map(|f| (f.1.clone(), f.2)).collect();
@@ -798,8 +835,37 @@ fn compare(app: &Shared, user: &User, probe: Probe) -> Res<serde_json::Value> {
         }
     }
     let matched = dedup::pair(&incoming, &found, |i, e| dedup::alike_path(&incoming[i].0, &e.inner));
+    let private = probe.visibility == "private" || !user.can("share");
+    let linked = |id| matched.iter().flatten().any(|m| m.0 == id);
+    // Le dossier d'un pack présent, pour y chercher les fichiers qui ne sont pas listés.
+    let folder = |pack: &dedup::Pack| {
+        let dir = if pack.uploaded { Some(storage::pack_dir(app, pack.id)) } else { (!pack.folder.is_empty()).then(|| app.library_dir().join(&pack.folder)) };
+        dir.filter(|d| d.is_dir())
+    };
+    let partial = |pack: &dedup::Pack, had: &HashSet<usize>, only_extras: bool| {
+        let known: HashSet<&str> = incoming.iter().zip(&matched).filter(|x| x.1.is_some()).map(|x| x.0 .0.as_str()).collect();
+        let pairs: Vec<(&str, &str)> = incoming
+            .iter()
+            .zip(&matched)
+            .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
+            .collect();
+        let (send, paths): (Vec<usize>, Vec<String>) = files
+            .iter()
+            .filter(|f| !known.contains(f.1.as_str()) && !had.contains(&f.0) && (!only_extras || is_extra(&f.1)))
+            // Suivre le rangement du pack présent, repéré grâce aux fichiers reconnus.
+            .map(|f| (f.0, if pairs.is_empty() || unpack::is_archive(FsPath::new(&f.1)) { f.1.clone() } else { dedup::place(&f.1, name, pack, &pairs) }))
+            .unzip();
+        serde_json::json!({ "status": "partial", "pack": { "id": pack.id, "name": pack.name }, "send": send, "paths": paths, "present": known.len(), "limit": limit })
+    };
     if let Some((id, _)) = matched.first().copied().flatten().filter(|_| matched.iter().all(Option::is_some)) {
         if let Some(pack) = packs.iter().find(|p| p.id == id) {
+            if dedup::target(&found, user.id, name, private, app.policy().merge_others, &linked).is_some_and(|t| t.id == id) {
+                if let Some(had) = folder(pack).map(|dir| held(&dir, &files)) {
+                    if files.iter().any(|f| is_extra(&f.1) && !had.contains(&f.0)) {
+                        return Ok(partial(pack, &had, true));
+                    }
+                }
+            }
             return present(pack, 0);
         }
     }
@@ -808,28 +874,26 @@ fn compare(app: &Shared, user: &User, probe: Probe) -> Res<serde_json::Value> {
     if let Some(pack) = named.filter(|_| archived) {
         return present(pack, 0);
     }
-    let private = probe.visibility == "private" || !user.can("share");
-    let linked = |id| matched.iter().flatten().any(|m| m.0 == id);
     let unmatched = matched.iter().filter(|m| m.is_none()).count();
     let Some(pack) = dedup::target(&found, user.id, name, private, app.policy().merge_others, linked) else {
         return match named {
             Some(pack) => present(pack, unmatched),
-            None => Ok(serde_json::json!({ "status": "new", "pack": null, "limit": limit })),
+            None => Ok(serde_json::json!({ "status": "new", "pack": null, "limit": limit, "doubt": doubt(app, user, &packs, name, private) })),
         };
     };
-    let known: HashSet<&str> = incoming.iter().zip(&matched).filter(|x| x.1.is_some()).map(|x| x.0 .0.as_str()).collect();
-    let pairs: Vec<(&str, &str)> = incoming
-        .iter()
-        .zip(&matched)
-        .filter_map(|(f, m)| m.filter(|m| m.0 == pack.id).map(|m| (f.0.as_str(), m.1.inner.as_str())))
-        .collect();
-    let (send, paths): (Vec<usize>, Vec<String>) = files
-        .iter()
-        .filter(|f| !known.contains(f.1.as_str()))
-        // Suivre le rangement du pack présent, repéré grâce aux fichiers reconnus.
-        .map(|f| (f.0, if pairs.is_empty() || unpack::is_archive(FsPath::new(&f.1)) { f.1.clone() } else { dedup::place(&f.1, name, pack, &pairs) }))
-        .unzip();
-    Ok(serde_json::json!({ "status": "partial", "pack": { "id": pack.id, "name": pack.name }, "send": send, "paths": paths, "present": known.len(), "limit": limit }))
+    let had = folder(pack).map(|dir| held(&dir, &files)).unwrap_or_default();
+    Ok(partial(pack, &had, false))
+}
+
+/// Ce qui laisse penser qu'un nouveau pack serait mal rangé ; l'import attend alors une réponse.
+fn doubt(app: &Shared, user: &User, packs: &[dedup::Pack], name: &str, private: bool) -> Option<serde_json::Value> {
+    if let Some(near) = dedup::near(packs, name) {
+        let others = app.policy().merge_others;
+        let into = dedup::target(&[near], user.id, &near.name, private, others, |_| true)
+            .map(|p| serde_json::json!({ "id": p.id, "name": p.name }));
+        return Some(serde_json::json!({ "reason": format!("Un pack proche existe déjà : « {} »", near.name), "pack": into }));
+    }
+    dedup::vague(name).then(|| serde_json::json!({ "reason": format!("« {name} » ressemble à une rubrique, pas à un nom de pack"), "pack": null }))
 }
 
 #[derive(Deserialize)]
@@ -967,7 +1031,7 @@ fn cleanup(tmp: &FsPath) {
 }
 
 /// Construit et envoie le ZIP des samples visibles répondant au filtre.
-pub async fn send_zip(app: &Shared, user: &User, name: &str, clause: &str, value: i64, req: Request) -> Res<Response> {
+pub async fn send_zip(app: &Shared, user: &User, name: &str, clause: &str, value: i64, whole: Option<PathBuf>, req: Request) -> Res<Response> {
     user.need("download")?;
     let (allowed, max) = {
         let p = app.policy();
@@ -988,11 +1052,24 @@ pub async fn send_zip(app: &Shared, user: &User, name: &str, clause: &str, value
         let rows = st.query_map(params_from_iter(sql.params), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect::<Result<_, _>>()?
     };
-    if max > 0 && rows.iter().map(|r| r.3 as u64).sum::<u64>() > max.saturating_mul(1 << 20) {
+    // Un pack entier part avec ses notes, échantillons Kontakt et autres fichiers non listés.
+    let beside: Vec<(String, u64)> = whole.as_deref().filter(|_| !rows.is_empty()).map_or_else(Vec::new, |dir| {
+        let policy = app.policy();
+        staged_files(dir)
+            .into_iter()
+            .filter(|f| {
+                let path = FsPath::new(&f.0);
+                formats::kept(path) && !scan::is_indexed(path) && !path.extension().is_some_and(|x| policy.blocks(&x.to_string_lossy()))
+            })
+            .collect()
+    });
+    let total = rows.iter().map(|r| r.3 as u64).chain(beside.iter().map(|f| f.1)).sum::<u64>();
+    if max > 0 && total > max.saturating_mul(1 << 20) {
         return Err(AppError(StatusCode::PAYLOAD_TOO_LARGE, format!("Export ZIP limité à {max} Mo")));
     }
     // file_path() verrouille la base : à appeler après avoir relâché la connexion.
-    let files: Vec<(PathBuf, String)> = rows
+    let top = rows.first().map(|r| clean_component(&r.2).unwrap_or_else(|| "pack".into())).unwrap_or_default();
+    let mut files: Vec<(PathBuf, String)> = rows
         .into_iter()
         .map(|(root, rel, pack, _)| {
             let inner = rel.split_once('/').map(|x| x.1).unwrap_or(&rel);
@@ -1002,6 +1079,9 @@ pub async fn send_zip(app: &Shared, user: &User, name: &str, clause: &str, value
         .collect();
     if files.is_empty() {
         return Err(not_found());
+    }
+    if let Some(dir) = whole {
+        files.extend(beside.into_iter().map(|(rel, _)| (dir.join(&rel), format!("{top}/{rel}"))));
     }
     let tmp = app.cfg.data_dir.join("tmp");
     cleanup(&tmp);
@@ -1064,14 +1144,17 @@ pub async fn cover(State(app): State<Shared>, user: User, Path(id): Path<i64>, r
 }
 
 pub async fn zip_pack(State(app): State<Shared>, user: User, Path(id): Path<i64>, req: Request) -> Res<Response> {
-    let name: String = app
+    let (name, source): (String, String) = app
         .db
         .lock()
         .unwrap()
-        .query_row("SELECT name FROM packs WHERE id=?1", [id], |r| r.get(0))
+        .query_row("SELECT name,source FROM packs WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .ok_or_else(not_found)?;
-    send_zip(&app, &user, &name, "p.id=?", id, req).await
+    // Les sons posés à la racine du dossier principal n'ont pas de dossier à eux.
+    let folder = if source == "up" { storage::pack_dir(&app, id) } else { app.library_dir().join(&name) };
+    let own = !name.is_empty() && folder.is_dir();
+    send_zip(&app, &user, &name, "p.id=?", id, own.then_some(folder), req).await
 }
 
 #[cfg(test)]

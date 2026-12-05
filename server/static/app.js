@@ -1214,6 +1214,7 @@ const IMPORTABLE = new RegExp(`\\.(${[
   'fxp|fxb|vstpreset|fst|aupreset|vital|vitalbank|vitaltable|serumpreset|nmsv|nksfx?|nk[imb]|ens|ism|nrkt|ksd|nfm8|h2p|h4p',
   'syx|sf[23z]|dspreset|dslibrary|exs|ad[gv]|ffp|vpreset|spf2?|sbf|phaseplant|phasebank|multipass|pgtx|prt_omn|mlt_omn',
   'bwpreset|mx(snd|grp|fx|prj)|repatch|pst|helm|nxp|preset',
+  'wt|gig|xp[mn]|xtd|akp|pgm|kmp|amxd|rx2|rex|mxp|tfx|prst|vitallfo',
   'midi?|rmi|kar|fsc|musicxml|mxl|msc[zx]|gp[345x]?|sib|dorico|abc',
   'flp|al[scp]|cpr|rpp|ptx|song|bwproject|rns|reason',
   'zip|rar|7z',
@@ -1224,7 +1225,12 @@ const ARCHIVE = /\.(zip|rar|7z)$/i;
 const IMAGE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 // Notes jointes aux téléchargements : elles ne font pas d'un dossier d'archives un pack à lui seul.
 const NOTICE = /\.(txt|nfo|url|pdf|diz|sfv)$/i;
-const JUNK = /(^|\/)(\.|_{1,2}MACOSX(\/|$))|(^|\/)(thumbs\.db|desktop\.ini)$/i;
+const JUNK = /(^|\/)(\.|_{1,2}MACOSX(\/|$))|(^|\/)(thumbs\.db|ehthumbs\.db|desktop\.ini)$/i;
+// Jamais envoyés : programmes, installeurs, scripts et raccourcis (mêmes listes que `formats.rs`).
+const REFUSED = new RegExp(`\\.(${['exe|msi|msix|msp|dll|com|scr|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|cpl|jar|lnk|reg|inf',
+  'sys|drv|ocx|apk|app|dmg|pkg|mpkg|deb|rpm|sh|command|so|dylib|vst|vst3|component|aaxplugin|clap|iso|img|msc|scf|url',
+  'library-ms|search-ms|chm'].join('|')})$|\\.(app|vst3?|component|aaxplugin|clap|m?pkg)\\/`, 'i');
+const musical = (path) => IMPORTABLE.test(path) && !IMAGE.test(path);
 const SENDING = 3, CHECKING = 4;
 const queue = { items: [], running: 0, checking: 0, next: '' };
 
@@ -1247,7 +1253,7 @@ function byArchive(files) {
 }
 
 function looseName(files) {
-  const stems = files.filter(([, path]) => !IMAGE.test(path)).map(([, path]) => stemOf(path));
+  const stems = files.filter(([, path]) => musical(path)).map(([, path]) => stemOf(path));
   if (stems.length === 1) return packName(stems[0]);
   let common = stems[0] || '';
   for (const stem of stems) while (!stem.startsWith(common)) common = common.slice(0, -1);
@@ -1272,7 +1278,7 @@ function askSplit(name, parts) {
 }
 
 async function planPacks(list, boxes, at = '', group = '', nested = false) {
-  const folders = new Map(), loose = [], out = [];
+  const folders = new Map(), loose = [], out = [], spare = [];
   const from = (packs, name) => packs.map((pack) => ({ ...pack, group: name }));
   for (const [file, path] of list.filter(([, p]) => !JUNK.test(p))) {
     const cut = path.indexOf('/');
@@ -1284,8 +1290,11 @@ async function planPacks(list, boxes, at = '', group = '', nested = false) {
     }
   }
   for (const [top, files] of folders) {
-    // Un dossier d'images ou de notes ne fait pas un pack à part.
-    if (nested && files.every(([, p]) => IMAGE.test(p) || NOTICE.test(p))) continue;
+    // Un dossier sans musique (notes, images, manuels) ne fait pas un pack : il suit le premier.
+    if (nested && !files.some(([, p]) => musical(p))) {
+      for (const [f, p] of files) spare.push([f, `${top}/${p}`]);
+      continue;
+    }
     const path = at + top, box = boxes.get(path);
     const inside = box?.genre ? top : group;
     const onlyArchives = files.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
@@ -1300,7 +1309,13 @@ async function planPacks(list, boxes, at = '', group = '', nested = false) {
       else open = box.sure;
     }
     // Un dossier de téléchargements : chaque archive devient un pack.
-    if (open && several) out.push(...from(split, inside));
+    if (open && several) {
+      // Les notes et pochettes suivent l'archive du même nom, sinon la première.
+      for (const entry of files.filter(([, p]) => !ARCHIVE.test(p))) {
+        (split.find((a) => a.name === packName(stemOf(entry[1]))) || split[0]).files.push(entry);
+      }
+      out.push(...from(split, inside));
+    }
     else if (open) out.push(...await planPacks(files, boxes, `${path}/`, inside, true));
     else out.push({ name: packName(top), files, group });
   }
@@ -1308,14 +1323,15 @@ async function planPacks(list, boxes, at = '', group = '', nested = false) {
   const others = loose.filter(([, p]) => !ARCHIVE.test(p) && !IMAGE.test(p));
   for (const image of loose.filter(([, p]) => IMAGE.test(p))) {
     // Une image à côté d'une archive en est la couverture.
-    const owner = archives.length === 1 && !others.length ? archives[0] : archives.find((a) => a.name === packName(stemOf(image[1])));
+    const owner = archives.length === 1 && !others.some(([, p]) => musical(p)) ? archives[0] : archives.find((a) => a.name === packName(stemOf(image[1])));
     (owner ? owner.files : others).push(image);
   }
   out.push(...from(archives, group));
-  // Les notes et images d'une compilation ne font pas un pack.
-  if (others.length && !(nested && others.every(([, p]) => IMAGE.test(p) || NOTICE.test(p)))) {
-    out.push({ name: looseName(others), files: others, group });
-  }
+  // Des notes seules suivent une archive ou un autre pack plutôt que d'en faire un.
+  if (others.some(([, p]) => musical(p))) out.push({ name: looseName(others), files: others, group });
+  else if (archives.length || nested) for (const entry of others) spare.push(entry);
+  else if (others.length) out.push({ name: looseName(others), files: others, group });
+  if (spare.length && out.length) out[0] = { ...out[0], files: [...out[0].files, ...spare] };
   return out;
 }
 
@@ -1349,8 +1365,11 @@ $('#next-name button').onclick = () => nameNext('');
 
 async function addFiles(list, root = '') {
   const options = readOptions();
+  const refused = list.filter(([, p]) => !JUNK.test(p) && REFUSED.test(p)).length;
+  list = list.filter(([, p]) => !JUNK.test(p) && !REFUSED.test(p));
+  if (refused) toast(plural(refused, 'programme ou script laissé de côté', 'programmes ou scripts laissés de côté'));
   // Un son par dossier suffit au serveur pour dire où commence chaque pack.
-  const shape = [...new Set(list.filter(([, p]) => !JUNK.test(p) && IMPORTABLE.test(p) && !IMAGE.test(p))
+  const shape = [...new Set(list.filter(([, p]) => musical(p))
     .map(([, p]) => (ARCHIVE.test(p) ? p : `${p.slice(0, p.lastIndexOf('/') + 1)}a.wav`)))];
   const found = await api('/api/packs/groups', 'POST', { root, files: shape }).catch(() => []);
   const boxes = new Map(found.map((box) => [box.path, box]));
@@ -1386,7 +1405,7 @@ function packPlace(p) {
 
 function paint(item) {
   const { state, result, pack } = item;
-  const open = state === 'wait' || state === 'error';
+  const open = state === 'wait' || state === 'error' || state === 'ask';
   const button = (label, onclick, className = 'mini') => h('button', { type: 'button', className, onclick }, label);
   item.el.className = `job is-${state}`;
   item.status = h('div', { className: 'sub' });
@@ -1394,15 +1413,19 @@ function paint(item) {
   item.el.replaceChildren(...[
     open
       ? h('input', { value: item.name, maxLength: 100, title: 'Nom du pack, modifiable avant l’envoi', 'aria-label': 'Nom du pack',
-        oninput: (e) => { item.name = e.target.value.trim() || item.auto; item.plan = null; }, onblur: () => setTimeout(pump) })
+        oninput: (e) => { item.name = e.target.value.trim() || item.auto; item.plan = null; }, onblur: () => setTimeout(pump),
+        onkeydown: (e) => { if (state === 'ask' && e.key === 'Enter') rename(item); } })
       : h('b', { title: item.name }, state === 'done' ? result.name : item.name),
     item.status,
     h('div', { className: 'row' },
       state === 'done' && !uploadOnly && button('Voir', () => openPack(result.id)),
       state === 'done' && pack?.editable && button('Modifier', () => editPack(pack, () => refreshJob(item))),
       state === 'error' && button('Réessayer', () => again(item)),
+      state === 'ask' && item.doubt.pack && button(`Ajouter à « ${item.doubt.pack.name} »`, () => addTo(item), 'mini primary'),
+      state === 'ask' && button('Renommer', () => rename(item)),
+      state === 'ask' && button('Importer quand même', () => { item.sure = true; resume(item); }),
       state === 'done' && (result.present || result.left > 0) && button('Importer quand même', () => { item.force = true; again(item); }),
-      (state === 'wait' || state === 'error') && button('Retirer', () => dropJob(item)),
+      open && button('Retirer', () => dropJob(item)),
       state === 'send' && button('Annuler', () => dropJob(item))),
     state === 'done' && packPlace(pack),
     item.bar,
@@ -1420,20 +1443,22 @@ function tick(item) {
     server: () => 'Décompression et rangement sur le serveur…',
     done: () => [pack?.maker, pack?.genres.join(', '), item.note].filter(Boolean).join(' · '),
     error: () => item.note,
+    ask: () => `${item.doubt.reason} · ${what}`,
   }[state]();
 }
 
 function showQueue() {
   const count = (...states) => queue.items.filter((i) => states.includes(i.state)).length;
-  const left = count('wait', 'send', 'server'), failed = count('error');
+  const left = count('wait', 'send', 'server'), failed = count('error'), asking = count('ask');
   const known = queue.items.filter((i) => i.state === 'done' && (i.result.present || i.result.left > 0)).length;
   const sent = count('done') - known;
-  $('#queue-badge').hidden = !left && !failed;
+  $('#queue-badge').hidden = !left && !failed && !asking;
   $('#queue-badge').textContent = left || '!';
   $('#queue-head').hidden = !queue.items.length;
   $('#queue-head b').textContent = [
-    left ? `${sent + known} sur ${plural(sent + known + left, 'pack traité', 'packs traités')}` : (sent || !known) && plural(sent, 'pack envoyé', 'packs envoyés'),
+    left ? `${sent + known} sur ${plural(sent + known + left, 'pack traité', 'packs traités')}` : (sent || !(known || asking)) && plural(sent, 'pack envoyé', 'packs envoyés'),
     known && plural(known, 'déjà importé', 'déjà importés'),
+    asking && `${asking} à vérifier`,
     failed && plural(failed, 'échec'),
   ].filter(Boolean).join(' · ');
   $('#queue-head button').hidden = !(sent + known);
@@ -1473,10 +1498,34 @@ function again(item) {
   pump();
 }
 
+function resume(item) {
+  item.state = 'wait';
+  paint(item);
+  pump();
+}
+
+// Un nouveau nom se recompare au serveur ; sans changement, le champ prend le curseur.
+function rename(item) {
+  const field = item.el.querySelector('input');
+  if (item.plan) {
+    field.focus();
+    field.select();
+  } else resume(item);
+}
+
+// Tout rejoint le pack proche : le serveur n'ajoute que ce qui lui manque.
+function addTo(item) {
+  const files = sendable(item);
+  item.name = item.doubt.pack.name;
+  item.plan = { status: 'partial', pack: item.doubt.pack, send: files.map((_, i) => i), paths: files.map(([, path]) => path), limit: item.limit };
+  resume(item);
+}
+
 function sendable(item) {
-  const files = item.files.filter(([, path]) => IMPORTABLE.test(path));
-  if (!files.length) throw new Error('Aucun fichier reconnu');
-  if (files.length > 20000) throw new Error('Trop de fichiers pour un seul import.');
+  // Tout le pack part, notes et échantillons Kontakt compris ; il faut au moins un fichier de musique.
+  const { files } = item;
+  if (!files.some(([, path]) => musical(path))) throw new Error('Aucun fichier reconnu');
+  if (files.length > 100000) throw new Error('Trop de fichiers pour un seul import.');
   return files;
 }
 
@@ -1509,6 +1558,11 @@ async function checkJob(item) {
     // Renommé ou retiré entre-temps : la réponse ne vaut plus.
     if (item.state !== 'wait' || item.name !== name) return;
     item.plan = item.force ? { status: 'new', limit: plan.limit } : plan;
+    if (item.plan.doubt && !item.sure && !item.wished) {
+      Object.assign(item, { state: 'ask', doubt: plan.doubt, limit: plan.limit });
+      paint(item);
+      if (view !== 'import') toast(`« ${name} » attend ta réponse dans Importer`);
+    }
     if (item.plan.status === 'present') {
       await finish(item, { ...plan.pack, count: 0, skipped: 0, existing: true, present: true, left: plan.missing });
       if (view === 'packs') guard(loadPacks)();
@@ -1673,14 +1727,16 @@ function postPack(item, data) {
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
-function importSummary({ name, count, skipped, existing, present, left, checked, missing, packs }) {
+function importSummary({ name, count, skipped, existing, present, left, checked, missing, packs, extras }) {
   if (present || left) {
     const differ = left ? ` · ${plural(left, 'fichier différent non ajouté', 'fichiers différents non ajoutés')}` : '';
     return `Déjà importé : « ${name} » est sur le serveur${differ}`;
   }
   const disk = missing ? ` · ${plural(missing, 'fichier introuvable', 'fichiers introuvables')} sur le serveur !`
     : checked ? ` · ${plural(checked, 'fichier vérifié', 'fichiers vérifiés')} sur le serveur` : '';
-  return `${importOutcome({ name, count, skipped, existing, packs })}${disk}`;
+  const outcome = existing && !count && extras && packs <= 1 ? `« ${name} » complété` : importOutcome({ name, count, skipped, existing, packs });
+  const more = extras ? ` · ${plural(extras, 'autre fichier gardé', 'autres fichiers gardés')}` : '';
+  return `${outcome}${more}${disk}`;
 }
 function importOutcome({ name, count, skipped, existing, packs }) {
   if (packs > 1) return `${packs} packs rangés (${name}) : ${plural(count, 'fichier ajouté', 'fichiers ajoutés')}`;
@@ -1694,10 +1750,10 @@ function importOutcome({ name, count, skipped, existing, packs }) {
 }
 
 // L'application Windows ne se met à jour d'elle-même que si rien n'est en cours.
-window.LS_busy = () => beatOn || !audio.paused || queue.items.some((i) => ['wait', 'send', 'server'].includes(i.state));
+window.LS_busy = () => beatOn || !audio.paused || queue.items.some((i) => ['wait', 'ask', 'send', 'server'].includes(i.state));
 
 window.addEventListener('beforeunload', (e) => {
-  if (queue.items.some((i) => ['wait', 'send', 'server'].includes(i.state))) e.preventDefault();
+  if (queue.items.some((i) => ['wait', 'ask', 'send', 'server'].includes(i.state))) e.preventDefault();
 });
 
 // Un fichier ou un dossier illisible (chemin trop long, droits) est compté et sauté : le reste part quand même.

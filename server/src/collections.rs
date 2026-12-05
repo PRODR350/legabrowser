@@ -127,7 +127,7 @@ pub async fn zip(State(app): State<Shared>, user: User, Path(id): Path<i64>, req
         .optional()?
         .ok_or_else(not_found)?;
     let clause = "s.id IN (SELECT sample_id FROM collection_items WHERE collection_id=?)";
-    crate::packs::send_zip(&app, &user, &name, clause, id, req).await
+    crate::packs::send_zip(&app, &user, &name, clause, id, None, req).await
 }
 
 pub async fn searches(State(app): State<Shared>, user: User) -> Res<Json<Vec<Value>>> {
