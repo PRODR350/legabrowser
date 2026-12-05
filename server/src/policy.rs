@@ -90,6 +90,8 @@ pub struct Settings {
     pub merge_others: bool,
     pub zip_downloads: bool,
     pub max_zip_mb: u64,
+    /// Chemin du dossier principal sur la machine du serveur (source du volume avec Docker).
+    pub library_host_path: String,
     // Service
     pub maintenance: bool,
     pub maintenance_message: String,
@@ -130,6 +132,7 @@ impl Default for Settings {
             merge_others: true,
             zip_downloads: true,
             max_zip_mb: 0,
+            library_host_path: String::new(),
             maintenance: false,
             maintenance_message: String::new(),
             rescan_minutes: 0,
@@ -214,6 +217,7 @@ impl Settings {
         clip(&mut self.welcome, 500);
         clip(&mut self.announcement, 500);
         clip(&mut self.maintenance_message, 300);
+        clip(&mut self.library_host_path, 300);
         if self.announcement_level != "warn" {
             self.announcement_level = "info".into();
         }

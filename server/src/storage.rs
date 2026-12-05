@@ -71,6 +71,31 @@ pub fn pack_dir(app: &App, id: i64) -> PathBuf {
         .map_or_else(|| app.cfg.data_dir.join("uploads").join(id.to_string()), PathBuf::from)
 }
 
+/// Où un pack est rangé : son chemin sous le dossier principal (vide : à sa racine), s'il y est,
+/// et le chemin à montrer, traduit en celui de la machine du serveur quand il est connu.
+pub fn place(library: &Path, data: &Path, host: &str, source: &str, name: &str, dir: &str, id: i64) -> (Option<String>, String) {
+    let folder = match (source, dir) {
+        // Les fichiers posés à la racine forment un pack sans dossier à lui.
+        ("lib", _) => library.join(name),
+        (_, "") => data.join("uploads").join(id.to_string()),
+        (_, dir) => PathBuf::from(dir),
+    };
+    let folder = if source == "lib" && !folder.is_dir() { library.to_path_buf() } else { folder };
+    let Ok(inside) = folder.strip_prefix(library) else { return (None, folder.display().to_string()) };
+    let rel = inside.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/");
+    if host.is_empty() {
+        return (Some(rel), folder.display().to_string());
+    }
+    let sep = if host.contains('\\') { "\\" } else { "/" };
+    let base = host.trim_end_matches(['/', '\\']);
+    let shown = match (rel.is_empty(), base.is_empty()) {
+        (true, true) => host.to_string(),
+        (true, false) => base.to_string(),
+        (false, _) => format!("{base}{sep}{}", rel.replace('/', sep)),
+    };
+    (Some(rel), shown)
+}
+
 /// Chemin d'un fichier indexé. Pour un import, le premier niveau de `rel` est l'identifiant du pack.
 /// Verrouille la base.
 pub fn file_path(app: &App, root: &str, rel: &str) -> PathBuf {
@@ -139,4 +164,26 @@ fn relocate(app: &App, id: i64, old: &Path, waiting: &Path, dest: &Path) -> anyh
     app.db.lock().unwrap().execute("UPDATE packs SET dir=?2 WHERE id=?1", params![id, kept])?;
     std::fs::remove_dir_all(old)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+    use std::path::Path;
+
+    #[test]
+    fn a_pack_is_shown_where_it_sits() {
+        let (lib, data) = (Path::new("/library"), Path::new("/data"));
+        let dir = lib.join("Kit (2)");
+        let dir = dir.to_str().unwrap();
+        let up = |host: &str, dir: &str| place(lib, data, host, "up", "Kit", dir, 7);
+        assert_eq!(up("", dir), (Some("Kit (2)".into()), dir.to_string()));
+        assert_eq!(up("/DATA/Media/Samples/", dir), (Some("Kit (2)".into()), "/DATA/Media/Samples/Kit (2)".into()));
+        assert_eq!(up("D:\\Samples", dir).1, "D:\\Samples\\Kit (2)");
+        assert_eq!(up("/", dir).1, "/Kit (2)");
+        // Resté dans les données du serveur : ni dossier à ouvrir, ni traduction.
+        assert_eq!(up("/DATA", "").0, None);
+        // Les fichiers à la racine forment un pack sans dossier.
+        assert_eq!(place(lib, data, "/DATA/Samples", "lib", "Divers", "", 1), (Some(String::new()), "/DATA/Samples".into()));
+    }
 }

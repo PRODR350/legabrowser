@@ -133,6 +133,8 @@ pub fn detected_genres(c: &rusqlite::Connection) -> rusqlite::Result<HashMap<i64
 
 pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_json::Value>>> {
     let sql = Sql::visible(&user);
+    // Lus avant de verrouiller la base : `library_dir` la verrouille aussi.
+    let (library, host) = (app.library_dir(), app.policy().library_host_path.clone());
     let c = app.db.lock().unwrap();
     let genres = detected_genres(&c)?;
     let known = vendors(&c)?;
@@ -140,7 +142,7 @@ pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_j
         .prepare(&format!(
             "SELECT p.id,p.name,p.description,p.genre,p.source,p.visibility,u.username,p.owner_id,
                     COUNT(s.id),IFNULL(SUM(s.size),0),p.created_at,p.cover<>'',
-                    IFNULL(SUM(s.family='audio'),0),IFNULL(SUM(s.family='preset'),0),p.vendor
+                    IFNULL(SUM(s.family='audio'),0),IFNULL(SUM(s.family='preset'),0),p.vendor,p.dir
              FROM packs p LEFT JOIN users u ON u.id=p.owner_id LEFT JOIN samples s ON s.pack_id=p.id
              WHERE {} GROUP BY p.id ORDER BY p.name COLLATE NOCASE",
             sql.where_sql()
@@ -154,7 +156,16 @@ pub async fn list(State(app): State<Shared>, user: User) -> Res<Json<Vec<serde_j
                 typed.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
             };
             let (name, vendor): (String, String) = (r.get(1)?, r.get(14)?);
+            // L'emplacement sur le serveur ne regarde que ceux qui peuvent modifier le pack.
+            let (folder, path) = if user.may_edit(owner) {
+                let (source, dir): (String, String) = (r.get(4)?, r.get(15)?);
+                let (folder, path) = storage::place(&library, &app.cfg.data_dir, &host, &source, &name, &dir, r.get(0)?);
+                (folder, Some(path))
+            } else {
+                (None, None)
+            };
             Ok(serde_json::json!({
+                "folder": folder, "path": path,
                 "id": r.get::<_, i64>(0)?, "name": name, "vendor": vendor, "maker": maker(&vendor, &name, &known),
                 "description": r.get::<_, String>(2)?, "genre": typed, "genres": shown,
                 "source": r.get::<_, String>(4)?, "visibility": r.get::<_, String>(5)?,

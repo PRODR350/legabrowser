@@ -183,6 +183,7 @@
         { key: 'default_visibility', label: 'Visibilité proposée', type: 'choice', options: [['shared', 'Partagé'], ['private', 'Privé']] },
         { key: 'blocked_ext', label: 'Extensions écartées', placeholder: 'mid fxp zip' },
         { key: 'merge_others', label: 'Un import peut compléter le pack partagé d’un autre compte', type: 'check' },
+        { key: 'library_host_path', label: 'Chemin du dossier principal sur la machine du serveur', placeholder: '/DATA/Media/Samples', hint: 'Avec Docker : la source du volume /library. Sert à montrer où chaque pack est rangé ; vide : le chemin vu par le serveur.' },
       ]),
       settingsForm('Téléchargements', 'Les administrateurs ne sont pas limités.', data.settings, [
         { key: 'zip_downloads', label: 'Autoriser les exports ZIP de packs et de collections', type: 'check' },
@@ -363,7 +364,8 @@
   const libraryChanged = () => Promise.all([loadPacks(), loadFacets(), loadTree()]);
 
   async function tagging() {
-    const data = await api('/api/admin/packs');
+    const [data, listed] = await Promise.all([api('/api/admin/packs'), api('/api/packs')]);
+    const places = new Map(listed.map((p) => [p.id, p]));
     const owners = me.is_admin ? (await api('/api/admin/users')).users : [];
     const known = new Set(data.packs.map((p) => p.id));
     for (const id of picked) if (!known.has(id)) picked.delete(id);
@@ -416,7 +418,7 @@
         boxes.push(box);
         return [
           box,
-          h('div', {}, h('b', {}, p.name), h('small', { className: 'dim block' }, [p.owner || (p.source === 'lib' ? 'dossier principal' : ''), p.visibility === 'private' && 'privé'].filter(Boolean).join(' · '))),
+          h('div', {}, h('b', {}, p.name), h('small', { className: 'dim block' }, [p.owner || (p.source === 'lib' ? 'dossier principal' : ''), p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')), packPlace(places.get(p.id))),
           p.genre ? p.genre : p.genres.length ? h('i', { className: 'dim', title: 'Détecté dans les noms' }, p.genres.join(', ')) : badge('manquant', 'warn'),
           p.vendor ? p.vendor : p.maker ? h('i', { className: 'dim', title: 'Reconnu dans le nom' }, p.maker) : badge('manquant', 'warn'),
           p.tags.length ? h('div', { className: 'tags' }, p.tags.map((t) => badge(t)), h('small', { className: 'dim' }, `${p.tagged}/${p.count}`)) : badge('aucun', 'warn'),

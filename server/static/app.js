@@ -1347,6 +1347,16 @@ function addFiles(list) {
   pump();
 }
 
+// Où le pack est rangé sur le serveur ; l'application Windows peut en ouvrir le dossier depuis ce PC.
+function packPlace(p) {
+  if (!p?.path) return null;
+  const button = (label, onclick) => h('button', { type: 'button', className: 'mini', onclick }, label);
+  return h('div', { className: 'place' },
+    h('code', { title: 'Emplacement sur le serveur' }, p.path),
+    button('Copier le chemin', () => copyText(p.path)),
+    window.LS_OPEN_FOLDER && p.folder != null && button('Ouvrir le dossier', () => window.ipc.postMessage(JSON.stringify({ cmd: 'open_pack', path: p.folder }))));
+}
+
 function paint(item) {
   const { state, result, pack } = item;
   const open = state === 'wait' || state === 'error';
@@ -1366,6 +1376,7 @@ function paint(item) {
       state === 'error' && button('Réessayer', () => { item.state = 'wait'; paint(item); pump(); }),
       (state === 'wait' || state === 'error') && button('Retirer', () => dropJob(item)),
       state === 'send' && button('Annuler', () => dropJob(item))),
+    state === 'done' && packPlace(pack),
     item.bar,
   ].filter(Boolean));
   tick(item);

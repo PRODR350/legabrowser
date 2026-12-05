@@ -84,18 +84,34 @@ fn left_button_down() -> bool {
 /// Ouvre un lien déjà vérifié par `files::web_link` dans le navigateur par défaut.
 #[cfg(windows)]
 fn open_in_browser(link: &str) -> bool {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (verb, target) = (wide("open"), wide(link));
-    let none = std::ptr::null();
-    // SAFETY : chaînes UTF-16 terminées par zéro, vivantes pendant l'appel ; le reste est facultatif.
-    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), none, none, SW_SHOWNORMAL) };
-    result as usize > 32
+    shell_execute("open", link)
 }
 #[cfg(not(windows))]
 fn open_in_browser(_: &str) -> bool {
     false
+}
+
+/// Ouvre un dossier dans l'Explorateur. Le verbe « explore » et la barre finale ne visent qu'un
+/// dossier : rien n'est lancé.
+#[cfg(windows)]
+fn open_folder(dir: &std::path::Path) -> bool {
+    shell_execute("explore", &format!("{}\\", dir.display().to_string().trim_end_matches('\\')))
+}
+#[cfg(not(windows))]
+fn open_folder(_: &std::path::Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn shell_execute(verb: &str, target: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, target) = (wide(verb), wide(target));
+    let none = std::ptr::null();
+    // SAFETY : chaînes UTF-16 terminées par zéro, vivantes pendant l'appel ; le reste est facultatif.
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), none, none, SW_SHOWNORMAL) };
+    result as usize > 32
 }
 
 /// Bord et coins de la fenêtre sans barre système (Windows 11 ; ignoré ailleurs).
@@ -277,7 +293,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut context = WebContext::new(Some(files::app_cache().join("webview")));
     let builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_initialization_script(&format!("window.LS_DESKTOP = true; window.LS_OPEN_LINK = true;{flags}"))
+        .with_initialization_script(&format!("window.LS_DESKTOP = true; window.LS_OPEN_LINK = true; window.LS_OPEN_FOLDER = true;{flags}"))
         .with_initialization_script(include_str!("titlebar.js"))
         .with_ipc_handler({
             let (allowed, in_setup, proxy) = (allowed.clone(), in_setup.clone(), proxy.clone());
@@ -573,6 +589,32 @@ fn main() -> anyhow::Result<()> {
                     let outbox = fl::mirror_dir(&config).join(fl::OUTBOX);
                     let _ = std::fs::create_dir_all(&outbox);
                     let _ = std::process::Command::new("explorer").arg(outbox).spawn();
+                }
+                "open_pack" => {
+                    let mut library = config.library_dir.clone();
+                    if library.is_none() {
+                        library = rfd::FileDialog::new()
+                            .set_parent(&window)
+                            .set_title("Choisis le dossier des samples du serveur, vu depuis ce PC (partage réseau)")
+                            .pick_folder();
+                    }
+                    let Some(library) = library else { return };
+                    let Some(dir) = files::pack_folder(&library, &msg.path) else {
+                        let message = format!("Pack introuvable dans {} : vérifie « Lier le dossier principal » dans Réglages", library.display());
+                        let _ = proxy.send_event(UserEvent::Toast(message));
+                        return;
+                    };
+                    // Le dossier choisi n'est retenu qu'une fois le pack trouvé dedans.
+                    if config.library_dir.is_none() {
+                        config.library_dir = Some(library);
+                        if let Err(e) = config.store().and_then(|()| fl::refresh(&config)) {
+                            let _ = proxy.send_event(UserEvent::Toast(format!("Réglage non enregistré : {e}")));
+                        }
+                        notify(&webview, config_message(&config));
+                    }
+                    if !open_folder(&dir) {
+                        let _ = proxy.send_event(UserEvent::Toast("Impossible d’ouvrir ce dossier".into()));
+                    }
                 }
                 "open_save" => {
                     let _ = std::fs::create_dir_all(&config.save_dir);

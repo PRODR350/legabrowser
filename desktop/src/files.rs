@@ -126,6 +126,19 @@ pub fn component(s: &str) -> Result<String> {
     Ok(s.to_string())
 }
 
+/// Dossier d'un pack sous le dossier principal vu depuis ce PC. `rel` vient du serveur : aucun nom
+/// n'est retouché, et seul un dossier existant est accepté.
+pub fn pack_folder(library: &Path, rel: &str) -> Option<PathBuf> {
+    let mut p = library.to_path_buf();
+    for part in rel.split('/').filter(|s| !s.is_empty()) {
+        if component(part).ok()? != part {
+            return None;
+        }
+        p.push(part);
+    }
+    p.is_dir().then_some(p)
+}
+
 pub fn has_size(p: &Path, size: u64) -> bool {
     fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == size)
 }
@@ -266,6 +279,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_folder_stays_inside_the_library() {
+        let root = std::env::temp_dir().join(format!("lb-pack-folder-{}", std::process::id()));
+        fs::create_dir_all(root.join("lib/Kit (2)/Kicks")).unwrap();
+        fs::write(root.join("lib/outil.exe"), b"x").unwrap();
+        let lib = root.join("lib");
+        assert_eq!(pack_folder(&lib, "Kit (2)"), Some(lib.join("Kit (2)")));
+        assert_eq!(pack_folder(&lib, ""), Some(lib.clone()));
+        for refused in ["..", "../lib", "Kit (2)/..", "C:", "Absent", "outil.exe", "a\\b", "."] {
+            assert_eq!(pack_folder(&lib, refused), None, "{refused}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn file(pack: &str, rel: &str, name: &str) -> RemoteFile {
         RemoteFile {
