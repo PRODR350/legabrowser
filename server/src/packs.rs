@@ -204,6 +204,8 @@ struct Upload {
     stream: Option<PathBuf>,
     /// « Importer quand même » : un pack du même nom n'empêche pas d'en créer un autre.
     force: bool,
+    /// Une archive à plusieurs packs n'est découpée que sur demande.
+    split: bool,
     /// Archives reçues (nom, taille), pour les reconnaître sans les renvoyer.
     sources: Vec<(String, u64)>,
 }
@@ -320,9 +322,10 @@ fn unfold(up: &Upload, staging: &FsPath) -> Res<Vec<(Upload, PathBuf)>> {
         return whole();
     }
     let files = staged_files(&staged);
-    let sounds = files.iter().map(|f| f.0.as_str()).filter(|f| scan::is_indexed(FsPath::new(f)));
-    let roots = layout::roots(&up.name, sounds, true);
-    if roots.is_empty() {
+    let sounds: Vec<&str> = files.iter().map(|f| f.0.as_str()).filter(|f| scan::is_indexed(FsPath::new(f))).collect();
+    let roots = layout::roots(&up.name, sounds.iter().copied(), true);
+    let rest = sounds.iter().any(|f| !roots.iter().any(|r| f.strip_prefix(r.path.as_str()).is_some_and(|t| t.starts_with('/'))));
+    if roots.is_empty() || !up.split && roots.len() + usize::from(rest) > 1 {
         return whole();
     }
     let mut parts = Vec::new();
@@ -385,7 +388,7 @@ fn publish_all(app: &Shared, user: &User, up: &Upload, staging: &FsPath) -> Res<
 
 async fn receive(app: &Shared, user: i64, multipart: &mut Multipart, staging: &FsPath) -> Res<Upload> {
     let visibility = app.policy().default_visibility.clone();
-    let mut up = Upload { name: String::new(), auto: false, description: String::new(), genre: String::new(), vendor: String::new(), visibility, target: None, stream: None, force: false, sources: Vec::new() };
+    let mut up = Upload { name: String::new(), auto: false, description: String::new(), genre: String::new(), vendor: String::new(), visibility, target: None, stream: None, force: false, split: false, sources: Vec::new() };
     let limit = max_upload(app);
     let mut total = 0u64;
     let mut intake = Intake::default();
@@ -412,6 +415,7 @@ async fn receive(app: &Shared, user: i64, multipart: &mut Multipart, staging: &F
             "auto_name" => auto_name = field.text().await.map_err(broken)? == "1",
             "target" => up.target = field.text().await.map_err(broken)?.parse().ok(),
             "force" => up.force = field.text().await.map_err(broken)? == "1",
+            "split" => up.split = field.text().await.map_err(broken)? == "1",
             // Dossier de compilation d'où vient le pack : son nom donne souvent le genre.
             "group" => group = field.text().await.map_err(broken)?.chars().take(200).collect(),
             "stream" => up.stream = Some(storage::stream(app, user, &field.text().await.map_err(broken)?)?),

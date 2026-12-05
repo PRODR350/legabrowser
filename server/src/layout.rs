@@ -102,7 +102,8 @@ fn verdict(name: &str, folder: &Folder) -> Option<bool> {
     if gathering(name) || folder.folders.is_empty() && total > 1 {
         return Some(true);
     }
-    (built || total > 1).then_some(false)
+    // Des sous-dossiers qui n'ont que des sons sont les catégories d'un pack, quels que soient leurs noms.
+    built.then_some(false)
 }
 
 /// Les dossiers qui rassemblent des packs, par chemin, et si c'est sûr.
@@ -187,7 +188,10 @@ mod tests {
         assert_eq!(found("Trap", &["Neon/a.wav", "Dusk/b.wav"]), [sure("Dusk"), sure("Neon")]);
         assert_eq!(found("Trap", &["Neon/a.wav"]), [sure("Neon")]);
         assert_eq!(found("Downloads", &["a.zip", "Neon/a.wav"]), [sure("Neon")]);
-        assert_eq!(found("Stuff", &["Neon/a.wav", "Dusk/b.wav"]), [("Dusk".to_string(), false), ("Neon".to_string(), false)]);
+        assert_eq!(found("Stuff", &["Neon/Drums/a.wav", "Dusk/Loops/b.wav"]), [("Dusk".to_string(), false), ("Neon".to_string(), false)]);
+        assert_eq!(found("OPS - Hardstyle Fills (Vol. 1)", &["Acid Fills/a.wav", "Fills (1 bar)/b.wav", "Fills (2 beats)/c.wav", "Tom Fills/d.wav"]), []);
+        assert_eq!(found("OPS - Hardstyle Buildups (Vol. 1)", &["Build Up 01/a.wav", "Build Up 02/b.wav", "Full Buildups/c.wav"]), []);
+        assert_eq!(found("OPS - Kick Builder (CR1)", &["Crunches/Crunches (Normal)/a.wav", "Punches/Punches (Raw)/b.wav", "Attacks/Attacks (Clicks)/c.wav"]), []);
         assert_eq!(found("Neon Drums", &["Kicks/a.wav", "Snares/b.wav"]), []);
         assert_eq!(found("Trap", &["a.wav", "Neon/b.wav"]), []);
         assert_eq!(found("My Pack", &["Cool Stuff/a.wav"]), []);

@@ -1257,7 +1257,21 @@ function looseName(files) {
 
 // Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul. `boxes` : ce
 // que le serveur dit de chaque dossier ; `at` : son chemin ; `group` : le dossier de genre traversé.
-function planPacks(list, boxes, at = '', group = '', nested = false) {
+// Rien n'est découpé sans un oui. NON, Entrée et Échap gardent le dossier entier.
+function askSplit(name, parts) {
+  const d = $('#dialog');
+  let yes = false;
+  $('#dialog-form').replaceChildren(h('h3', {}, `Séparer « ${name} » en ${parts.length} packs ?`),
+    h('p', {}, `${parts.slice(0, 15).join(' · ')}${parts.length > 15 ? ` · et ${parts.length - 15} autres` : ''}`),
+    h('div', { className: 'row' },
+      h('button', { type: 'button', onclick: () => { yes = true; d.close(); } }, 'Oui, séparer'),
+      h('button', { type: 'button', className: 'primary', autofocus: true, onclick: () => d.close() }, 'NON, garder un seul pack')));
+  $('#dialog-form').onsubmit = (e) => e.preventDefault();
+  d.showModal();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(yes), { once: true }));
+}
+
+async function planPacks(list, boxes, at = '', group = '', nested = false) {
   const folders = new Map(), loose = [], out = [];
   const from = (packs, name) => packs.map((pack) => ({ ...pack, group: name }));
   for (const [file, path] of list.filter(([, p]) => !JUNK.test(p))) {
@@ -1270,13 +1284,24 @@ function planPacks(list, boxes, at = '', group = '', nested = false) {
     }
   }
   for (const [top, files] of folders) {
+    // Un dossier d'images ou de notes ne fait pas un pack à part.
+    if (nested && files.every(([, p]) => IMAGE.test(p) || NOTICE.test(p))) continue;
     const path = at + top, box = boxes.get(path);
     const inside = box?.genre ? top : group;
     const onlyArchives = files.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
     const split = onlyArchives ? byArchive(files.filter(([, p]) => ARCHIVE.test(p))) : [];
+    const several = split.length > 1;
+    let open = several || Boolean(box?.split);
+    if (open) {
+      // Un seul dossier à traverser ne sépare rien : pas de question.
+      const parts = [...new Set(files.filter(([, p]) => IMPORTABLE.test(p) && !IMAGE.test(p))
+        .map(([, p]) => (p.includes('/') ? p.slice(0, p.indexOf('/')) : ARCHIVE.test(p) ? packName(p) : 'fichiers hors dossier')))];
+      if (several || parts.length > 1) open = await askSplit(top, several ? split.map((pack) => pack.name) : parts);
+      else open = box.sure;
+    }
     // Un dossier de téléchargements : chaque archive devient un pack.
-    if (split.length > 1) out.push(...from(split, inside));
-    else if (box?.split && (box.sure || confirm(`« ${top} » contient plusieurs packs.\n\nOK : un pack par dossier, ZIP ou RAR.\nAnnuler : un seul pack « ${top} ».`))) out.push(...planPacks(files, boxes, `${path}/`, inside, true));
+    if (open && several) out.push(...from(split, inside));
+    else if (open) out.push(...await planPacks(files, boxes, `${path}/`, inside, true));
     else out.push({ name: packName(top), files, group });
   }
   const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p)));
@@ -1297,17 +1322,19 @@ function planPacks(list, boxes, at = '', group = '', nested = false) {
 const optionsForm = $('#upload-options');
 function readOptions() {
   const data = new FormData(optionsForm);
-  return { visibility: data.get('visibility'), keep_zip: data.has('keep_zip') };
+  return { visibility: data.get('visibility'), keep_zip: data.has('keep_zip'), split: data.has('split') };
 }
 function showOptions() {
-  const { visibility, keep_zip } = optionsForm.elements;
+  const { visibility, keep_zip, split } = optionsForm.elements;
   $('#import-options summary small').textContent = [visibility.selectedOptions[0].text,
-    keep_zip.checked ? 'archives gardées telles quelles' : 'archives décompressées'].join(' · ');
+    keep_zip.checked ? 'archives gardées telles quelles' : 'archives décompressées',
+    split.checked ? 'ZIP à plusieurs packs séparés' : 'un pack par archive'].join(' · ');
 }
 try {
   const kept = JSON.parse(localStorage.getItem('import-options')) || {};
   if (kept.visibility) optionsForm.elements.visibility.value = kept.visibility;
   optionsForm.elements.keep_zip.checked = Boolean(kept.keep_zip);
+  optionsForm.elements.split.checked = Boolean(kept.split);
 } catch { /* réglages illisibles : ceux par défaut */ }
 showOptions();
 optionsForm.onchange = () => { localStorage.setItem('import-options', JSON.stringify(readOptions())); showOptions(); };
@@ -1323,11 +1350,11 @@ $('#next-name button').onclick = () => nameNext('');
 async function addFiles(list, root = '') {
   const options = readOptions();
   // Un son par dossier suffit au serveur pour dire où commence chaque pack.
-  const shape = [...new Set(list.filter(([, p]) => !JUNK.test(p) && IMPORTABLE.test(p))
+  const shape = [...new Set(list.filter(([, p]) => !JUNK.test(p) && IMPORTABLE.test(p) && !IMAGE.test(p))
     .map(([, p]) => (ARCHIVE.test(p) ? p : `${p.slice(0, p.lastIndexOf('/') + 1)}a.wav`)))];
   const found = await api('/api/packs/groups', 'POST', { root, files: shape }).catch(() => []);
   const boxes = new Map(found.map((box) => [box.path, box]));
-  const packs = planPacks(list, boxes, '', boxes.get('')?.genre ? root : '');
+  const packs = await planPacks(list, boxes, '', boxes.get('')?.genre ? root : '');
   if (!packs.length) return toast('Aucun fichier à envoyer');
   // Deux packs du même nom venus de dossiers différents ne doivent pas se confondre.
   const named = packs.map((pack) => pack.name.toLowerCase());
@@ -1550,6 +1577,7 @@ async function uploadPack(item) {
   data.append('name', item.name);
   data.append('visibility', visibility);
   if (keep_zip) data.append('keep_zip', '1');
+  if (item.options.split) data.append('split', '1');
   if (item.name === item.auto && !item.wished && status !== 'partial') data.append('auto_name', '1');
   if (status === 'partial') data.append('target', pack.id);
   if (item.force) data.append('force', '1');
