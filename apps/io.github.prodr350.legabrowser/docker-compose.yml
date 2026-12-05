@@ -2,7 +2,7 @@ name: legabrowser
 
 services:
   legabrowser:
-    image: ghcr.io/prodr350/legabrowser:0.11.0
+    image: ghcr.io/prodr350/legabrowser:0.12.0
     container_name: legabrowser
     restart: unless-stopped
     ports:
@@ -11,7 +11,7 @@ services:
         protocol: tcp
     environment:
       - LS_ALLOW_REGISTRATION=true
-      - LS_MAX_UPLOAD_MB=2048
+      - LS_MAX_UPLOAD_MB=20480
       - LS_SECURE_COOKIE=false
     volumes:
       - type: bind
@@ -31,7 +31,7 @@ x-casaos:
   index: /
   port_map: "8787"
   scheme: http
-  version: "0.11.0"
+  version: "0.12.0"
   icon: https://prodr350.github.io/legabrowser/apps/io.github.prodr350.legabrowser/assets/icon.png
   title:
     en_US: LegaBrowser
