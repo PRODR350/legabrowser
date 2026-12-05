@@ -148,8 +148,8 @@ pub fn sample_genre(pack: &str, typed: &str, inner: &str) -> &'static str {
 const GROUPING: &str = "compilation compilations compil collection collections bundle bundles packs";
 const FILLER: &str = "pack sample samples sound sounds music kit kits type the de des du mes and";
 
-/// Un nom qui ne désigne qu'un genre ou une compilation, comme « Trap » ou « Packs Tech House ».
-pub fn is_group_name(name: &str) -> bool {
+/// Les mots d'un nom une fois les genres retirés, et si un genre y figurait.
+fn without_genres(name: &str) -> (String, bool) {
     let mut words = format!(" {} ", lower_tokens(&name.replace('&', " and ")).join(" "));
     let mut named = false;
     for pattern in GENRES.iter().flat_map(|g| g.2.iter()) {
@@ -159,6 +159,23 @@ pub fn is_group_name(name: &str) -> bool {
             named = true;
         }
     }
+    (words, named)
+}
+
+/// Les mots qui distinguent un nom : ni genre, ni rubrique, ni remplissage, ni numéro.
+pub fn own_words(name: &str) -> Vec<String> {
+    without_genres(name)
+        .0
+        .split_whitespace()
+        .filter(|w| !GROUPING.split(' ').chain(FILLER.split(' ')).any(|f| f == *w) && !crate::unpack::is_part(w))
+        .filter(|w| w.len() > 1 && !["vol", "volume"].contains(w) && !w.chars().any(|c| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Un nom qui ne désigne qu'un genre ou une compilation, comme « Trap » ou « Packs Tech House ».
+pub fn is_group_name(name: &str) -> bool {
+    let (words, mut named) = without_genres(name);
     words.split_whitespace().all(|w| {
         let grouping = GROUPING.split(' ').any(|g| g == w);
         named |= grouping;

@@ -1255,30 +1255,9 @@ function looseName(files) {
   return common.length >= 4 ? common : `Fichiers du ${new Date().toLocaleDateString('fr-FR').replaceAll('/', '-')}`;
 }
 
-// Mots qui désignent une rubrique d'un pack, pas un pack. À garder d'accord avec `PARTS` dans unpack.rs.
-const PARTS = new Set(('audio wav wavs aiff mp mid midi preset presets sample samples sound sounds one shot shots oneshot oneshots '
-  + 'loop loops drum drums kick kicks snare snares clap claps hat hats hihat hihats perc percs percussion bass basses synth synths '
-  + 'lead leads pad pads pluck plucks fx effect effects sfx vocal vocals vox fill fills melody melodies chord chords demo demos '
-  + 'track tracks project projects flp stem stems instrument instruments song starter starters construction kit kits serum bank banks '
-  + 'content files extras bonus data pack packs elements and').split(' '));
-const words = (name) => name.toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
-
-// Dossier qui rassemble des packs : la plupart de ses sous-dossiers ne sont ni des rubriques ni à son
-// nom. `sure` : son nom ne désigne qu'un genre ou une compilation et aucun son n'est posé à côté.
-function holdsPacks(top, files, group) {
-  const subs = new Set(files.filter(([, p]) => p.includes('/')).map(([, p]) => p.slice(0, p.indexOf('/'))));
-  const loose = files.filter(([, p]) => !p.includes('/'));
-  const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p))).length;
-  const sure = group && loose.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
-  const own = sure ? [] : words(top).filter((w) => !PARTS.has(w));
-  const parts = [...subs].filter((s) => words(s).every((w) => PARTS.has(w)) || words(s).some((w) => own.includes(w))).length;
-  const total = subs.size + archives;
-  return total > (sure ? 0 : 1) && parts * 2 < total && { sure };
-}
-
-// Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul. `groups` : les
-// dossiers qui ne nomment qu'un genre ou une compilation ; `group` : celui dont vient la liste.
-function planPacks(list, groups, group = '', nested = false) {
+// Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul. `boxes` : ce
+// que le serveur dit de chaque dossier ; `at` : son chemin ; `group` : le dossier de genre traversé.
+function planPacks(list, boxes, at = '', group = '', nested = false) {
   const folders = new Map(), loose = [], out = [];
   const from = (packs, name) => packs.map((pack) => ({ ...pack, group: name }));
   for (const [file, path] of list.filter(([, p]) => !JUNK.test(p))) {
@@ -1291,13 +1270,13 @@ function planPacks(list, groups, group = '', nested = false) {
     }
   }
   for (const [top, files] of folders) {
-    const inside = groups.has(top) ? top : group;
+    const path = at + top, box = boxes.get(path);
+    const inside = box?.genre ? top : group;
     const onlyArchives = files.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
     const split = onlyArchives ? byArchive(files.filter(([, p]) => ARCHIVE.test(p))) : [];
-    const held = split.length < 2 && holdsPacks(top, files, groups.has(top));
     // Un dossier de téléchargements : chaque archive devient un pack.
     if (split.length > 1) out.push(...from(split, inside));
-    else if (held && (held.sure || confirm(`« ${top} » contient plusieurs packs.\n\nOK : un pack par dossier, ZIP ou RAR.\nAnnuler : un seul pack « ${top} ».`))) out.push(...planPacks(files, groups, inside, true));
+    else if (box?.split && (box.sure || confirm(`« ${top} » contient plusieurs packs.\n\nOK : un pack par dossier, ZIP ou RAR.\nAnnuler : un seul pack « ${top} ».`))) out.push(...planPacks(files, boxes, `${path}/`, inside, true));
     else out.push({ name: packName(top), files, group });
   }
   const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p)));
@@ -1343,10 +1322,12 @@ $('#next-name button').onclick = () => nameNext('');
 
 async function addFiles(list, root = '') {
   const options = readOptions();
-  const folders = [...new Set([root, ...list.flatMap(([, p]) => p.split('/').slice(0, -1))])].filter(Boolean);
-  // Seul le serveur connaît les genres : il dit quels dossiers ne font que rassembler des packs.
-  const groups = new Set(folders.length ? await api('/api/packs/groups', 'POST', { names: folders }).catch(() => []) : []);
-  const packs = planPacks(list, groups, groups.has(root) ? root : '');
+  // Un son par dossier suffit au serveur pour dire où commence chaque pack.
+  const shape = [...new Set(list.filter(([, p]) => !JUNK.test(p) && IMPORTABLE.test(p))
+    .map(([, p]) => (ARCHIVE.test(p) ? p : `${p.slice(0, p.lastIndexOf('/') + 1)}a.wav`)))];
+  const found = await api('/api/packs/groups', 'POST', { root, files: shape }).catch(() => []);
+  const boxes = new Map(found.map((box) => [box.path, box]));
+  const packs = planPacks(list, boxes, '', boxes.get('')?.genre ? root : '');
   if (!packs.length) return toast('Aucun fichier à envoyer');
   // Deux packs du même nom venus de dossiers différents ne doivent pas se confondre.
   const named = packs.map((pack) => pack.name.toLowerCase());
@@ -1537,6 +1518,8 @@ async function sendJob(item) {
 
 // Constructeur et genres trouvés par le serveur.
 async function refreshJob(item) {
+  // Plusieurs packs tirés d'une archive : aucun ne résume les autres.
+  if (item.result.packs > 1) return;
   item.pack = (await api('/api/packs')).find((p) => p.id === item.result.id);
   if (!item.pack) return;
   item.result.name = item.pack.name;
@@ -1662,16 +1645,17 @@ function postPack(item, data) {
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
-function importSummary({ name, count, skipped, existing, present, left, checked, missing }) {
+function importSummary({ name, count, skipped, existing, present, left, checked, missing, packs }) {
   if (present || left) {
     const differ = left ? ` · ${plural(left, 'fichier différent non ajouté', 'fichiers différents non ajoutés')}` : '';
     return `Déjà importé : « ${name} » est sur le serveur${differ}`;
   }
   const disk = missing ? ` · ${plural(missing, 'fichier introuvable', 'fichiers introuvables')} sur le serveur !`
     : checked ? ` · ${plural(checked, 'fichier vérifié', 'fichiers vérifiés')} sur le serveur` : '';
-  return `${importOutcome({ name, count, skipped, existing })}${disk}`;
+  return `${importOutcome({ name, count, skipped, existing, packs })}${disk}`;
 }
-function importOutcome({ name, count, skipped, existing }) {
+function importOutcome({ name, count, skipped, existing, packs }) {
+  if (packs > 1) return `${packs} packs rangés (${name}) : ${plural(count, 'fichier ajouté', 'fichiers ajoutés')}`;
   if (!existing) return `Pack publié : ${plural(count, 'fichier')}`;
   const added = plural(count, 'fichier ajouté', 'fichiers ajoutés');
   // « skipped » vient du serveur après comparaison des contenus : sans lui, aucun doublon à annoncer.

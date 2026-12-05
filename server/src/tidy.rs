@@ -1,5 +1,5 @@
-//! Compilations rangées dans le dossier principal : chaque pack qu'elles contiennent remonte à sa
-//! racine, avec le genre que citait leur nom. Seul un fichier identique à l'octet près est effacé.
+//! Compilations rangées dans le dossier principal : chaque pack qu'elles contiennent, aussi profond
+//! soit-il, remonte à sa racine avec le genre que citaient les dossiers traversés. Seul un fichier identique à l'octet près est effacé.
 
 use crate::admin::Admin;
 use crate::dedup::same_content;
@@ -7,14 +7,13 @@ use crate::error::Res;
 use crate::packs::unique;
 use crate::policy::{audit, Origin};
 use crate::scan::{self, Found};
-use crate::unpack::{is_part, PARTS};
+use crate::layout::{self, Root};
 use crate::{covers, meta, storage, Shared};
 use axum::extract::State;
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 struct Compilation {
@@ -26,31 +25,7 @@ struct Compilation {
     visibility: String,
     vendor: String,
     genre: String,
-    subs: BTreeSet<String>,
-    /// Le nom ne désigne qu'un genre ou une compilation : à cocher d'office.
-    sure: bool,
-}
-
-/// Les mots d'un nom qui lui sont propres, rubriques ôtées.
-fn own_words(name: &str) -> Vec<String> {
-    name.to_lowercase()
-        .split(|c: char| !c.is_alphabetic())
-        .filter(|w| !w.is_empty() && !PARTS.split(' ').any(|p| p == *w))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Dossier dont rien n'est posé à la racine et dont la plupart des sous-dossiers ne sont ni des
-/// rubriques ni à son nom. Rend aussi si le nom suffit à en être sûr.
-fn holds_packs<'a>(name: &str, inners: impl Iterator<Item = &'a str>) -> Option<(BTreeSet<String>, bool)> {
-    let mut subs = BTreeSet::new();
-    for inner in inners {
-        subs.insert(inner.split_once('/')?.0.to_string());
-    }
-    let sure = meta::is_group_name(name);
-    let own = if sure { Vec::new() } else { own_words(name) };
-    let parts = subs.iter().filter(|s| is_part(s) || own_words(s).iter().any(|w| own.contains(w))).count();
-    (!subs.is_empty() && (sure || subs.len() > 1) && parts * 2 < subs.len()).then_some((subs, sure))
+    subs: Vec<Root>,
 }
 
 fn compilations(app: &Shared) -> Res<Vec<Compilation>> {
@@ -72,9 +47,12 @@ fn compilations(app: &Shared) -> Res<Vec<Compilation>> {
         }
         let rels: Vec<String> = files.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let inners = rels.iter().map(|r| r.split_once('/').map_or(r.as_str(), |x| x.1));
-        let Some((subs, sure)) = holds_packs(&name, inners) else { continue };
+        let subs = layout::roots(&name, inners, false);
+        if subs.is_empty() {
+            continue;
+        }
         let genre = if typed.is_empty() { meta::named_genre(&name).unwrap_or_default().to_string() } else { typed };
-        out.push(Compilation { id, name, folder, uploaded, owner, visibility, vendor, genre, subs, sure });
+        out.push(Compilation { id, name, folder, uploaded, owner, visibility, vendor, genre, subs });
     }
     Ok(out)
 }
@@ -85,8 +63,11 @@ pub async fn preview(State(app): State<Shared>, _: Admin) -> Res<Json<Value>> {
     let rows: Vec<Value> = found
         .iter()
         .map(|p| {
-            let subs: Vec<Value> = p.subs.iter().map(|s| json!({ "name": s, "taken": !storage::is_free(&library.join(s)) })).collect();
-            json!({ "id": p.id, "name": p.name, "genre": p.genre, "sure": p.sure, "subs": subs })
+            let taken = |s: &Root| library.join(s.name()) != p.folder && !storage::is_free(&library.join(s.name()));
+            let subs: Vec<Value> = p.subs.iter().map(|s| json!({ "name": s.path, "taken": taken(s) })).collect();
+            let genre = p.subs.iter().find_map(|s| s.genre).unwrap_or(&p.genre);
+            // À cocher d'office quand aucun dossier ne prête au doute.
+            json!({ "id": p.id, "name": p.name, "genre": genre, "sure": p.subs.iter().all(|s| s.sure), "subs": subs })
         })
         .collect();
     Ok(Json(json!(rows)))
@@ -102,15 +83,22 @@ pub async fn apply(State(app): State<Shared>, Admin(me): Admin, origin: Origin, 
     let (moved, names) = tokio::task::spawn_blocking(move || -> Res<(usize, Vec<String>)> {
         let _library = work.scan.library.lock().unwrap();
         let (mut moved, mut names) = (0, Vec::new());
-        for pack in compilations(&work)?.into_iter().filter(|p| chosen.ids.contains(&p.id)) {
+        for mut pack in compilations(&work)?.into_iter().filter(|p| chosen.ids.contains(&p.id)) {
+            // Un pack du même nom que le dossier qui l'enveloppe doit pouvoir prendre sa place.
+            let own = pack.folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            if pack.subs.iter().any(|s| s.name().to_lowercase() == own) {
+                let aside = pack.folder.with_file_name(format!(".tri-{}", pack.id));
+                std::fs::rename(&pack.folder, &aside)?;
+                pack.folder = aside;
+            }
             for sub in &pack.subs {
                 raise(&work, &pack, sub)?;
                 moved += 1;
             }
             let c = work.db.lock().unwrap();
             c.execute("DELETE FROM packs WHERE id=?1 AND id NOT IN (SELECT pack_id FROM samples)", [pack.id])?;
-            // Ne part que s'il ne reste rien dedans.
-            let _ = std::fs::remove_dir(&pack.folder);
+            drop(c);
+            prune(&pack.folder);
             names.push(pack.name);
         }
         Ok((moved, names))
@@ -140,10 +128,21 @@ fn twin(c: &Connection, pack: &Compilation, source: &Path, dest: &Path, name: &s
     Ok(found.filter(|_| shared()))
 }
 
-/// Remonte un sous-dossier de la compilation à la racine du dossier principal.
-fn raise(app: &Shared, pack: &Compilation, sub: &str) -> Res<()> {
+/// Efface les dossiers vidés, du plus profond au plus haut ; ceux qui gardent un fichier restent.
+fn prune(folder: &Path) {
+    for entry in walkdir::WalkDir::new(folder).contents_first(true).into_iter().filter_map(Result::ok) {
+        if entry.file_type().is_dir() {
+            let _ = std::fs::remove_dir(entry.path());
+        }
+    }
+}
+
+/// Remonte un pack de la compilation à la racine du dossier principal.
+fn raise(app: &Shared, pack: &Compilation, root_of: &Root) -> Res<()> {
     let library = app.library_dir();
-    let source = pack.folder.join(sub);
+    let (path, sub) = (root_of.path.as_str(), root_of.name());
+    let genre = root_of.genre.map_or_else(|| pack.genre.clone(), str::to_string);
+    let source = pack.folder.join(path);
     let wanted = library.join(sub);
     let merged = twin(&app.db.lock().unwrap(), pack, &source, &wanted, sub)?;
     let dest = match merged {
@@ -169,18 +168,18 @@ fn raise(app: &Shared, pack: &Compilation, sub: &str) -> Res<()> {
         None if pack.uploaded => {
             tx.execute(
                 "INSERT INTO packs(source,name,genre,vendor,owner_id,visibility,created_at,dir) VALUES('up',?1,?2,?3,?4,?5,?6,?7)",
-                params![name, pack.genre, pack.vendor, pack.owner, pack.visibility, crate::db::now(), dest.to_string_lossy()],
+                params![name, genre, pack.vendor, pack.owner, pack.visibility, crate::db::now(), dest.to_string_lossy()],
             )?;
             tx.last_insert_rowid()
         }
         None => scan::lib_pack(&tx, &name)?,
     };
-    tx.execute("UPDATE packs SET genre=?2 WHERE id=?1 AND genre=''", params![id, pack.genre])?;
+    tx.execute("UPDATE packs SET genre=?2 WHERE id=?1 AND genre=''", params![id, genre])?;
     let (old, new) = if pack.uploaded { (pack.id.to_string(), id.to_string()) } else { (pack.name.clone(), name.clone()) };
     let slashed = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     for rel in files {
         let (from, mut to) = (source.join(&rel), dest.join(&rel));
-        let was = format!("{old}/{sub}/{}", slashed(&rel));
+        let was = format!("{old}/{path}/{}", slashed(&rel));
         let row: Option<(i64, i64, i64)> = tx
             .query_row("SELECT id,size,mtime FROM samples WHERE root=?1 AND rel_path=?2", params![root, was], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -220,29 +219,6 @@ fn raise(app: &Shared, pack: &Compilation, sub: &str) -> Res<()> {
         tx.execute("UPDATE packs SET cover=?2 WHERE id=?1", params![id, covers::find(&dest)])?;
     }
     tx.commit()?;
-    // Les dossiers vidés, du plus profond au plus haut.
-    for entry in walkdir::WalkDir::new(&source).contents_first(true).into_iter().filter_map(Result::ok) {
-        if entry.file_type().is_dir() {
-            let _ = std::fs::remove_dir(entry.path());
-        }
-    }
+    prune(&source);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::holds_packs;
-
-    fn found(name: &str, files: &[&str]) -> Option<bool> {
-        holds_packs(name, files.iter().copied()).map(|f| f.1)
-    }
-
-    #[test]
-    fn compilations_are_told_from_packs() {
-        assert_eq!(found("Trap", &["Neon/a.wav", "Dusk/b.wav"]), Some(true));
-        assert_eq!(found("Trap", &["Neon/a.wav"]), Some(true));
-        assert_eq!(found("Downloads", &["Neon/a.wav", "Dusk/b.wav"]), Some(false));
-        assert_eq!(found("Neon Drums", &["Kicks/a.wav", "Snares/b.wav"]), None);
-        assert_eq!(found("Trap", &["a.wav", "Neon/b.wav"]), None);
-    }
 }

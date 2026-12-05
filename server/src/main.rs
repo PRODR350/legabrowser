@@ -9,6 +9,7 @@ mod error;
 mod covers;
 mod formats;
 mod home;
+mod layout;
 mod meta;
 mod packs;
 mod policy;
@@ -199,7 +200,7 @@ fn router(app: Shared) -> Router {
         .route("/api/home", get(home::get))
         .route("/api/packs", get(packs::list).post(packs::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/packs/check", post(packs::check).layer(DefaultBodyLimit::max(16 << 20)))
-        .route("/api/packs/groups", post(packs::groups))
+        .route("/api/packs/groups", post(packs::groups).layer(DefaultBodyLimit::max(16 << 20)))
         .route("/api/packs/parts/{upload}", put(packs::part).layer(DefaultBodyLimit::max(packs::CHUNK + 1024)))
         .route("/api/packs/{id}", patch(packs::edit).delete(packs::delete))
         .route("/api/packs/{id}/zip", get(packs::zip_pack))

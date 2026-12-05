@@ -24,12 +24,15 @@ fn redundant(folder: &str, names: &[&str]) -> bool {
     })
 }
 
-/// Mots qui désignent une rubrique d'un pack, pas un pack. À garder d'accord avec `PARTS` dans app.js.
+/// Mots qui désignent une rubrique d'un pack, pas un pack.
 pub const PARTS: &str = "audio wav wavs aiff mp mid midi preset presets sample samples sound sounds one shot shots oneshot oneshots \
 loop loops drum drums kick kicks snare snares clap claps hat hats hihat hihats perc percs percussion bass basses synth synths \
 lead leads pad pads pluck plucks fx effect effects sfx vocal vocals vox fill fills melody melodies chord chords demo demos \
 track tracks project projects flp stem stems instrument instruments song starter starters construction kit kits serum bank banks \
-content files extras bonus data pack packs elements and";
+content files extras bonus data pack packs elements and hit hits top tops tom toms cymbal cymbals crash crashes ride rides \
+shaker shakers riser risers impact impacts texture textures foley guitar guitars piano pianos keys sub subs acapella acapellas \
+hook hooks phrase phrases transition transitions uplifter uplifters downlifter downlifters sweep sweeps noise atmos atmosphere \
+atmospheres stab stabs arp arps pattern patterns break breaks wet dry bpm";
 
 pub fn is_part(name: &str) -> bool {
     name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).all(|w| PARTS.split(' ').any(|p| p.eq_ignore_ascii_case(w)))
