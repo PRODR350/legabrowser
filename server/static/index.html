@@ -10,10 +10,11 @@
 <body>
 <div id="auth" class="auth" hidden>
   <form id="auth-form">
-    <h1><img class="logo" src="/logo.svg" alt="">Lega<span>Browser</span></h1>
+    <h1><img class="logo" src="/logo.svg" alt=""><b id="auth-title">Lega<span>Browser</span></b></h1>
     <p id="auth-hint"></p>
     <input name="username" placeholder="Pseudo" autocomplete="username" required>
     <input name="password" type="password" placeholder="Mot de passe (8 caractères min.)" autocomplete="current-password" required>
+    <input name="invite" placeholder="Code d'invitation (pour créer un compte)" autocomplete="off" hidden>
     <button type="submit" class="primary" data-mode="login">Se connecter</button>
     <button type="submit" data-mode="register" id="register-btn">Créer un compte</button>
     <p id="auth-error" class="error"></p>
@@ -50,6 +51,7 @@
       <button data-view="wanted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"/></svg>Packs voulus</button>
       <button data-view="import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>Importer<small id="queue-badge" hidden></small></button>
       <button data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>Réglages</button>
+      <button data-view="admin" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v6c0 4.5 3.2 7.8 7.5 9 4.3-1.2 7.5-4.5 7.5-9V6z"/><path d="m9 12 2 2 4-4"/></svg>Admin</button>
     </nav>
     <h2>Packs</h2>
     <div class="seg"><button type="button" data-tree="">Tout</button><button type="button" data-tree="audio">Samples</button><button type="button" data-tree="preset">Presets</button></div>
@@ -70,6 +72,7 @@
   </aside>
 
   <main>
+    <div id="announce" role="status"></div>
     <section id="view-home" hidden>
       <div class="page-head"><h2>Accueil</h2><p id="home-sub" class="dim"></p></div>
       <div id="home-stats"></div>
@@ -199,7 +202,7 @@
       <h2>Packs voulus</h2>
       <form id="wanted-form" class="panel">
         <div class="row"><input name="name" placeholder="Nom du pack" maxlength="150" required><input name="link" type="url" placeholder="Lien (facultatif)" maxlength="2000"><button type="submit" class="primary">Ajouter</button></div>
-        <p class="dim">Rien n’est téléchargé automatiquement : ouvre le lien, télécharge le pack toi-même, puis importe le ZIP ou le RAR par la page Importer.</p>
+        <p class="dim">Liste commune à tous les comptes. Rien n’est téléchargé automatiquement : ouvre le lien, télécharge le pack toi-même, puis clique sur « Importer » et ajoute le ZIP ou le RAR.</p>
       </form>
       <p id="wanted-count" class="dim"></p>
       <div id="wanted"></div>
@@ -229,9 +232,16 @@
 
     <section id="view-settings" hidden>
       <h2>Réglages</h2>
+      <div class="panel" id="account-panel">
+        <h3>Mon compte</h3>
+        <p id="account-role"></p>
+        <form id="password-form" class="row"><input type="password" name="current" placeholder="Mot de passe actuel" autocomplete="current-password" required><input type="password" name="password" placeholder="Nouveau mot de passe" autocomplete="new-password" required><button type="submit">Changer</button></form>
+        <h3>Appareils connectés</h3>
+        <ul id="sessions" class="sessions"></ul>
+      </div>
       <div class="panel" id="library-panel" hidden>
         <h3>Dossier des samples</h3>
-        <p>Tous les samples de la bibliothèque viennent de ce dossier et de ses sous-dossiers ; le premier niveau forme les packs. Avec Docker, c'est le chemin vu dans le conteneur (par défaut <code>/library</code>).</p>
+        <p>Tous les samples de la bibliothèque viennent de ce dossier et de ses sous-dossiers ; le premier niveau forme les packs. Les packs importés y sont rangés aussi. Avec Docker, c'est le chemin vu dans le conteneur (par défaut <code>/library</code>).</p>
         <form id="library-form" class="row"><input name="path" required placeholder="D:\Samples"><button type="button" id="pick-library" hidden>Parcourir…</button><button type="submit" class="primary">Utiliser ce dossier</button></form>
       </div>
       <div class="panel" id="shell-panel" hidden>
@@ -282,6 +292,12 @@
         <p>Pour voir le dossier de sauvegarde dans FL : <b>Options › File settings › Browser extra search folders</b>.</p>
       </div>
     </section>
+
+    <section id="view-admin" hidden>
+      <h2>Administration</h2>
+      <div class="types" id="admin-tabs" role="tablist"></div>
+      <div id="admin-body"></div>
+    </section>
   </main>
 
   <footer id="player">
@@ -316,6 +332,7 @@
 <script src="/home.js"></script>
 <script src="/wanted.js"></script>
 <script src="/settings.js"></script>
+<script src="/admin.js"></script>
 <script src="/beat.js"></script>
 <script src="/tools.js"></script>
 </body>

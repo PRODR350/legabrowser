@@ -1,5 +1,6 @@
 //! Indexation du dossier principal et analyse en arrière-plan.
 
+use crate::storage;
 use crate::covers;
 use crate::{analyze, db::now, formats, meta, projects, App};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -195,8 +196,14 @@ fn index_library(app: &App, prune_all: bool) -> anyhow::Result<()> {
         eprintln!("scan: dossier principal introuvable : {}", dir.display());
         return Ok(());
     }
-    let (found, images, complete) = walk(&dir);
+    let (mut found, mut images, complete) = walk(&dir);
+    let present = !found.is_empty();
     let mut c = app.db.lock().unwrap();
+    // Lu après le parcours : un import terminé entre-temps est déjà noté.
+    let owned = storage::owned(&c)?;
+    let imported = |rel: &str| dir.join(rel).ancestors().any(|a| owned.contains(a));
+    found.retain(|f| !imported(&f.rel));
+    images.retain(|i| !imported(&i.0));
     let mut known: HashMap<String, (i64, i64, i64)> = c
         .prepare("SELECT rel_path,id,size,mtime FROM samples WHERE root='lib'")?
         .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
@@ -213,7 +220,7 @@ fn index_library(app: &App, prune_all: bool) -> anyhow::Result<()> {
         upsert(&tx, id, "lib", f)?;
     }
     // Un volume Docker non monté apparaît vide : ne rien effacer dans ce cas.
-    if prune_all || (complete && !found.is_empty()) {
+    if prune_all || (complete && present) {
         for (id, _, _) in known.values() {
             projects::carry_over(&tx, *id)?;
             tx.execute("DELETE FROM samples WHERE id=?1", [id])?;
@@ -265,7 +272,7 @@ fn analyze_pending(app: &App) {
         for _ in 0..workers {
             s.spawn(|| {
                 while let Some((id, root, rel, family, ext)) = pending.get(next.fetch_add(1, SeqCst)) {
-                    let path: PathBuf = app.root_dir(root).join(rel);
+                    let path: PathBuf = storage::file_path(app, root, rel);
                     let done = if family == "audio" {
                         analyze_one(app, *id, &path)
                     } else {

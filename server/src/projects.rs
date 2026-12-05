@@ -185,8 +185,9 @@ pub struct Change {
     state: Option<String>,
 }
 
-/// Classement partagé : tout membre qui voit un projet peut le ranger.
+/// Classement partagé : tout membre autorisé qui voit un projet peut le ranger.
 pub async fn update(State(app): State<Shared>, user: User, Json(change): Json<Change>) -> Res<Json<()>> {
+    user.need("projects")?;
     if change.ids.is_empty() || change.ids.len() > 500 {
         return Err(bad("Sélection de 1 à 500 projets"));
     }

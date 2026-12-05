@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS wanted(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL, link TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS wanted_user ON wanted(user_id);
+CREATE TABLE IF NOT EXISTS invites(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
+  uses INTEGER NOT NULL, expires INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, user_id INTEGER, username TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+CREATE TABLE IF NOT EXISTS vendors(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  aliases TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
 ";
 
 pub fn open(path: &Path) -> anyhow::Result<Connection> {
@@ -76,6 +86,23 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         ("samples", "artist", "TEXT NOT NULL DEFAULT ''"),
         ("samples", "added_by", "INTEGER"),
         ("samples", "genre", "TEXT NOT NULL DEFAULT ''"),
+        // Dossier d'un pack importé ; vide : données internes du serveur.
+        ("packs", "dir", "TEXT NOT NULL DEFAULT ''"),
+        ("wanted", "claimed_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
+        ("users", "role", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "disabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("users", "pending", "INTEGER NOT NULL DEFAULT 0"),
+        ("users", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
+        // 0 : la place par défaut ; -1 : sans limite.
+        ("users", "quota_mb", "INTEGER NOT NULL DEFAULT 0"),
+        ("users", "grants", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "denies", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "note", "TEXT NOT NULL DEFAULT ''"),
+        ("sessions", "kind", "TEXT NOT NULL DEFAULT 'web'"),
+        ("sessions", "created_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
+        ("sessions", "ip", "TEXT NOT NULL DEFAULT ''"),
+        ("sessions", "agent", "TEXT NOT NULL DEFAULT ''"),
     ] {
         let present: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -90,6 +117,10 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
             }
             if column == "genre" && table == "samples" {
                 fill_genres(c, None)?;
+            }
+            if column == "kind" {
+                // Seules les sessions de l'application Windows durent plus de 30 jours.
+                c.execute("UPDATE sessions SET kind='device' WHERE expires>?1", [now() + 31 * 86_400])?;
             }
         }
     }

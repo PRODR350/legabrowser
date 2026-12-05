@@ -13,7 +13,7 @@ services:
       LS_MAX_UPLOAD_MB: ${LS_MAX_UPLOAD_MB:-2048}
       LS_SECURE_COOKIE: ${LS_SECURE_COOKIE:-false}
     volumes:
-      - "${LIBRARY_PATH:-./library}:/library:ro"
+      - "${LIBRARY_PATH:-./library}:/library"
       - data:/data
 
 volumes:

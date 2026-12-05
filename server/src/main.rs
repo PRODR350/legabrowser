@@ -1,3 +1,4 @@
+mod admin;
 mod analyze;
 mod auth;
 mod collections;
@@ -9,10 +10,12 @@ mod formats;
 mod home;
 mod meta;
 mod packs;
+mod policy;
 mod projects;
 mod samples;
 mod scan;
 mod search;
+mod storage;
 mod unpack;
 mod wanted;
 mod web;
@@ -26,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 pub struct Config {
     pub library_dir: PathBuf,
@@ -34,6 +37,8 @@ pub struct Config {
     pub allow_registration: bool,
     pub secure_cookie: bool,
     pub max_upload: u64,
+    /// Secours si une règle d'adresses enferme tout le monde dehors.
+    pub ignore_ip_rules: bool,
 }
 
 pub struct App {
@@ -41,11 +46,24 @@ pub struct App {
     pub db: Mutex<Connection>,
     pub scan: scan::ScanState,
     pub tickets: Mutex<HashMap<String, (i64, i64, auth::User)>>,
+    pub policy: RwLock<policy::Settings>,
+    /// Essais de connexion ratés : nombre et début de la période.
+    pub attempts: Mutex<HashMap<String, (u32, i64)>>,
 }
 
 pub type Shared = Arc<App>;
 
 impl App {
+    pub fn new(cfg: Config, db: Connection) -> App {
+        let policy = RwLock::new(policy::Settings::load(&db));
+        App { cfg, db: Mutex::new(db), scan: Default::default(), tickets: Default::default(), policy, attempts: Default::default() }
+    }
+
+    /// À relâcher avant de verrouiller la base.
+    pub fn policy(&self) -> RwLockReadGuard<'_, policy::Settings> {
+        self.policy.read().unwrap()
+    }
+
     /// Le dossier principal choisi dans l'interface prime sur la configuration.
     pub fn library_dir(&self) -> PathBuf {
         self.db
@@ -57,14 +75,6 @@ impl App {
             .flatten()
             .map(PathBuf::from)
             .unwrap_or_else(|| self.cfg.library_dir.clone())
-    }
-
-    pub fn root_dir(&self, root: &str) -> PathBuf {
-        if root == "up" {
-            self.cfg.data_dir.join("uploads")
-        } else {
-            self.library_dir()
-        }
     }
 }
 
@@ -90,9 +100,10 @@ async fn status(State(app): State<Shared>, user: auth::User) -> Res<Json<serde_j
     })))
 }
 
-async fn rescan(State(app): State<Shared>, _user: auth::User) -> Json<()> {
+async fn rescan(State(app): State<Shared>, user: auth::User) -> Res<Json<()>> {
+    user.need("scan")?;
     scan::request(&app, false);
-    Json(())
+    Ok(Json(()))
 }
 
 #[derive(serde::Deserialize)]
@@ -136,6 +147,7 @@ fn router(app: Shared) -> Router {
         .route("/home.js", asset!("home.js", "text/javascript; charset=utf-8"))
         .route("/wanted.js", asset!("wanted.js", "text/javascript; charset=utf-8"))
         .route("/settings.js", asset!("settings.js", "text/javascript; charset=utf-8"))
+        .route("/admin.js", asset!("admin.js", "text/javascript; charset=utf-8"))
         .route("/tools.js", asset!("tools.js", "text/javascript; charset=utf-8"))
         .route("/logo.svg", asset!("logo.svg", "image/svg+xml"))
         .route("/style.css", asset!("style.css", "text/css; charset=utf-8"))
@@ -145,6 +157,23 @@ fn router(app: Shared) -> Router {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/device", post(auth::device))
+        .route("/api/auth/password", post(auth::password))
+        .route("/api/auth/sessions", get(auth::sessions))
+        .route("/api/auth/sessions/{id}", delete(auth::revoke))
+        .route("/api/vendors", get(admin::vendors).post(admin::add_vendor))
+        .route("/api/vendors/{id}", patch(admin::edit_vendor).delete(admin::delete_vendor))
+        .route("/api/admin/overview", get(admin::overview))
+        .route("/api/admin/settings", get(admin::settings).put(admin::save_settings))
+        .route("/api/admin/users", get(admin::users).post(admin::add_user))
+        .route("/api/admin/users/{id}", patch(admin::edit_user).delete(admin::delete_user))
+        .route("/api/admin/users/{id}/sessions", delete(admin::sign_out))
+        .route("/api/admin/invites", get(admin::invites).post(admin::add_invite))
+        .route("/api/admin/invites/{id}", delete(admin::delete_invite))
+        .route("/api/admin/audit", get(admin::journal))
+        .route("/api/admin/maintenance", post(admin::maintenance))
+        .route("/api/admin/backup", get(admin::backup))
+        .route("/api/admin/packs", get(admin::packs))
+        .route("/api/admin/packs/bulk", post(admin::bulk))
         .route("/api/status", get(status))
         .route("/api/scan", post(rescan))
         .route("/api/settings/library", put(set_library))
@@ -174,7 +203,9 @@ fn router(app: Shared) -> Router {
         .route("/api/searches/{id}", delete(collections::delete_search))
         .route("/api/wanted", get(wanted::list).post(wanted::add))
         .route("/api/wanted/{id}", delete(wanted::delete))
+        .route("/api/wanted/{id}/claim", post(wanted::claim).delete(wanted::unclaim))
         .layer(axum::middleware::from_fn(web::compress_json))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), policy::guard))
         .with_state(app)
 }
 
@@ -186,6 +217,7 @@ async fn main() -> anyhow::Result<()> {
         allow_registration: env("LS_ALLOW_REGISTRATION", "true") != "false",
         secure_cookie: env("LS_SECURE_COOKIE", "false") == "true",
         max_upload: env("LS_MAX_UPLOAD_MB", "2048").parse::<u64>()?.saturating_mul(1024 * 1024),
+        ignore_ip_rules: env("LS_IGNORE_IP_RULES", "") == "1",
     };
     let _ = std::fs::remove_dir_all(cfg.data_dir.join("tmp"));
     for dir in ["uploads", "preview", "tmp"] {
@@ -193,12 +225,16 @@ async fn main() -> anyhow::Result<()> {
     }
     let db = db::open(&cfg.data_dir.join("legasplice.db"))?;
     db.execute("UPDATE samples SET status=0 WHERE status=2", [])?;
-    let app = Arc::new(App { cfg, db: Mutex::new(db), scan: Default::default(), tickets: Default::default() });
+    let app = Arc::new(App::new(cfg, db));
+    let _ = std::fs::create_dir_all(&app.cfg.library_dir);
+    storage::startup(&app);
     let bind = env("LS_BIND", "127.0.0.1:8787");
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("LegaBrowser : http://{bind}  (dossier principal : {})", app.library_dir().display());
     scan::request(&app, false);
-    axum::serve(listener, router(app)).with_graceful_shutdown(shutdown()).await?;
+    tokio::spawn(policy::housekeeping(app.clone()));
+    let service = router(app).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, service).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }
 

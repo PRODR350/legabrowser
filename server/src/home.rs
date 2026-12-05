@@ -195,7 +195,7 @@ mod tests {
              INSERT INTO collection_items VALUES(1,2,7000),(2,2,8000),(2,3,8500);",
         )
         .unwrap();
-        let bob = User { id: 2, username: "bob".into(), is_admin: false };
+        let bob = User { id: 2, username: "bob".into(), is_admin: false, ..Default::default() };
         let seen = overview(&c, &bob).unwrap();
         assert_eq!(seen["stats"], json!({ "files": 2, "packs": 1, "week": 0, "projects": 1, "wip": 1 }));
         assert_eq!(seen["packs"].as_array().unwrap().len(), 1);
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(kinds, [("changed", 9000), ("collected", 8000), ("classified", 5000), ("added", 1000)]);
         assert_eq!(seen["activity"][1]["count"], 1);
 
-        let ana = User { id: 1, username: "ana".into(), is_admin: false };
+        let ana = User { id: 1, username: "ana".into(), is_admin: false, ..Default::default() };
         assert_eq!(overview(&c, &ana).unwrap()["stats"]["files"], 3);
     }
 }

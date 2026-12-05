@@ -104,11 +104,11 @@ pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming],
 
 /// Le pack qui peut recevoir les fichiers manquants. Le dossier principal n'est jamais modifié, et
 /// un envoi privé ne doit pas finir dans un pack partagé.
-pub fn target<'a>(found: &[&'a Pack], user: i64, private: bool) -> Option<&'a Pack> {
+pub fn target<'a>(found: &[&'a Pack], user: i64, private: bool, others: bool) -> Option<&'a Pack> {
     found
         .iter()
         .copied()
-        .find(|p| p.uploaded && (p.owner == Some(user) || p.shared) && !(private && p.shared))
+        .find(|p| p.uploaded && (p.owner == Some(user) || (others && p.shared)) && !(private && p.shared))
 }
 
 /// Associe chaque fichier reçu à un fichier existant de même taille que `same` reconnaît. Un
@@ -244,8 +244,8 @@ mod tests {
         // Un nom banal partagé sans aucun fichier commun reste un autre pack.
         assert_eq!(ids("Drums"), [0i64; 0]);
         let found = find(&packs, 1, "neon-drums", &files, None);
-        assert!(target(&found, 1, false).is_some());
-        assert!(target(&found, 1, true).is_none());
+        assert!(target(&found, 1, false, true).is_some());
+        assert!(target(&found, 1, true, true).is_none());
 
         let matched = pair(&files, &found, |i, e| alike_path(&files[i].0, &e.inner));
         assert!(matched[0].is_some() && matched[1].is_none());

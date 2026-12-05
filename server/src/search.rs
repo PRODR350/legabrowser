@@ -337,7 +337,7 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         cover: r.get(30)?,
         genre: r.get(31)?,
         favorite: r.get(32)?,
-        editable: user.is_admin || owner_id == Some(user.id),
+        editable: user.may_edit(owner_id),
         family: r.get(27)?,
         plugins: list(&r.get::<_, String>(28)?),
         info: r.get(29)?,

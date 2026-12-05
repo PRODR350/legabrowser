@@ -105,6 +105,10 @@ fn genre_in(name: &str, pack: bool) -> Option<&'static str> {
 
 /// Genre musical d'après les dossiers du fichier, du plus proche au plus lointain, puis le nom du
 /// pack ; vide si aucun nom n'en cite.
+pub fn genre_names() -> impl Iterator<Item = &'static str> {
+    GENRES.iter().map(|g| g.0)
+}
+
 pub fn genre(pack: &str, inner: &str) -> &'static str {
     inner.rsplit('/').skip(1).find_map(|f| genre_in(f, false)).or_else(|| genre_in(pack, true)).unwrap_or("")
 }

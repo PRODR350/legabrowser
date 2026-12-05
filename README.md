@@ -10,7 +10,7 @@ Anciennement LegaSplice : les noms `legasplice-*` (programmes, base) sont conser
 Copy-Item .env.example .env
 ```
 
-Dans `.env`, `LIBRARY_PATH` désigne le dossier principal de samples (monté en lecture seule).
+Dans `.env`, `LIBRARY_PATH` désigne le dossier principal de samples. Les packs importés y sont rangés, un dossier par pack.
 
 ```powershell
 docker compose up -d --build
@@ -43,12 +43,12 @@ Si `docker compose` n'existe pas sur ce système (installation neuve) :
 
 ```sh
 docker build -t legabrowser .
-docker run -d --name legabrowser --restart unless-stopped -p 8787:8787 -v /DATA/Media/Samples:/library:ro -v legabrowser-data:/data legabrowser
+docker run -d --name legabrowser --restart unless-stopped -p 8787:8787 -v /DATA/Media/Samples:/library -v legabrowser-data:/data legabrowser
 ```
 
 4. Ouvrir aussitôt `http://<ip-du-serveur>:8787` et créer le compte administrateur avant quelqu'un d'autre du réseau. Ensuite, pour fermer les inscriptions, relancer avec `LS_ALLOW_REGISTRATION=false`.
 
-Le dossier des samples est monté en lecture seule sous `/library` : dans **Réglages**, garder `/library` (un chemin Windows n'existe pas dans le conteneur). Dans l'application Windows, indiquer `http://<ip-du-serveur>:8787` comme adresse et, dans **Lier le dossier principal**, le même dossier vu par le partage réseau (ex. `\\zimaos\Media\Samples`) pour que FL Studio reçoive les fichiers d'origine.
+Le dossier des samples est monté sous `/library` (en lecture et écriture : les packs importés y sont rangés) : dans **Réglages**, garder `/library` (un chemin Windows n'existe pas dans le conteneur). Dans l'application Windows, indiquer `http://<ip-du-serveur>:8787` comme adresse et, dans **Lier le dossier principal**, le même dossier vu par le partage réseau (ex. `\\zimaos\Media\Samples`) pour que FL Studio reçoive les fichiers d'origine.
 
 Suivre le démarrage : `docker logs -f legabrowser`.
 
@@ -59,7 +59,7 @@ Dans **App Store › Boutique communautaire › +**, ajouter l'une de ces adress
 - ZimaOS récent : `https://prodr350.github.io/legabrowser/store.json`
 - CasaOS, ou ZimaOS acceptant les archives : `https://github.com/PRODR350/legabrowser/archive/refs/heads/main.zip`
 
-L'image `ghcr.io/prodr350/legabrowser` est prête à l'emploi (amd64), rien n'est construit sur le serveur. À l'installation, associer `/library` au dossier de samples (`/DATA/Media/Samples` par défaut). Les mises à jour sont ensuite proposées par la boutique ; les données restent dans le volume `legabrowser-data`.
+L'image `ghcr.io/prodr350/legabrowser` est prête à l'emploi (amd64), rien n'est construit sur le serveur. À l'installation, associer `/library` au dossier de samples (`/DATA/Media/Samples` par défaut). Les mises à jour sont ensuite proposées par la boutique ; la base reste dans le volume `legabrowser-data`. Une installation dont `/library` est en lecture seule doit passer ce dossier en lecture et écriture, sans quoi l'import échoue.
 
 ### Passer d'une installation construite à la main à la boutique
 
@@ -160,7 +160,7 @@ La liste complète des extensions est dans `server/src/formats.rs`. Recherche pa
 
 ## Données
 
-Base et packs importés sont dans le volume Docker `legabrowser-data`, ou dans l'ancien volume repris (`LS_VOLUME` dans `.env`) ; `.\data` sans Docker. `docker compose down -v` les efface.
+Les packs importés sont dans le dossier principal ; ceux gardés par une version précédente dans les données y sont déplacés au démarrage. La base est dans le volume Docker `legabrowser-data`, ou dans l'ancien volume repris (`LS_VOLUME` dans `.env`) ; `.\data` sans Docker. `docker compose down -v` les efface.
 
 ## Tests
 

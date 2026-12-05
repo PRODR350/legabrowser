@@ -3,7 +3,7 @@
 use crate::auth::User;
 use crate::db::now;
 use crate::error::{bad, forbidden, not_found, Res};
-use crate::search::{self, Sql};
+use crate::search;
 use crate::Shared;
 use axum::extract::{Path, Request, State};
 use axum::response::Response;
@@ -62,6 +62,9 @@ pub struct Collection {
 
 pub async fn create(State(app): State<Shared>, user: User, Json(b): Json<Collection>) -> Res<Json<Value>> {
     let name = name_of(b.name.as_deref().unwrap_or(""))?;
+    if b.shared == Some(true) {
+        user.need("share")?;
+    }
     let c = app.db.lock().unwrap();
     c.execute(
         "INSERT INTO collections(user_id,name,shared,created_at) VALUES(?1,?2,?3,?4)",
@@ -72,6 +75,9 @@ pub async fn create(State(app): State<Shared>, user: User, Json(b): Json<Collect
 
 pub async fn update(State(app): State<Shared>, user: User, Path(id): Path<i64>, Json(b): Json<Collection>) -> Res<Json<()>> {
     owned(&app, &user, id)?;
+    if b.shared == Some(true) {
+        user.need("share")?;
+    }
     let c = app.db.lock().unwrap();
     if let Some(n) = b.name {
         c.execute("UPDATE collections SET name=?2 WHERE id=?1", params![id, name_of(&n)?])?;
@@ -121,7 +127,7 @@ pub async fn zip(State(app): State<Shared>, user: User, Path(id): Path<i64>, req
         .optional()?
         .ok_or_else(not_found)?;
     let clause = "s.id IN (SELECT sample_id FROM collection_items WHERE collection_id=?)";
-    crate::packs::send_zip(&app, &name, Sql::visible(&user), clause, id, req).await
+    crate::packs::send_zip(&app, &user, &name, clause, id, req).await
 }
 
 pub async fn searches(State(app): State<Shared>, user: User) -> Res<Json<Vec<Value>>> {

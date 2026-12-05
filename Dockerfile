@@ -9,10 +9,10 @@ COPY desktop desktop
 RUN cargo build --release --locked -p legasplice-server
 
 FROM debian:bookworm-slim
-RUN useradd --system --uid 10001 legasplice && mkdir -p /data /library && chown legasplice /data
+# Le serveur tourne en root pour écrire les packs importés dans /library, quel qu'en soit le propriétaire.
+RUN mkdir -p /data /library
 COPY --from=build /src/target/release/legasplice-server /usr/local/bin/legasplice-server
 ENV LS_BIND=0.0.0.0:8787 LS_LIBRARY_DIR=/library LS_DATA_DIR=/data
-USER legasplice
 VOLUME /data
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=3s CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8787'

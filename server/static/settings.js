@@ -14,8 +14,11 @@ const ACCENTS = [
   ['#8b6cff', '#9d84ff', 'Violet'], ['#3b82f6', '#60a5fa', 'Bleu'], ['#0d9488', '#14b8a6', 'Turquoise'],
   ['#ea6a12', '#fb8a3c', 'Orange'], ['#db2777', '#ec4899', 'Rose'], ['#e5484d', '#f2646a', 'Rouge'],
 ];
+let houseAccent = '';      // couleur proposée par l'administrateur
 function applyLook() {
-  const [base, high] = ACCENTS.find((a) => a[0] === PREFS.accent) || ACCENTS[0];
+  const own = PREFS.accentChosen || PREFS.accent !== ACCENTS[0][0];
+  const wanted = !own && houseAccent ? houseAccent : PREFS.accent;
+  const [base, high] = ACCENTS.find((a) => a[0] === wanted) || (/^#[0-9a-f]{6}$/i.test(wanted) ? [wanted, wanted] : ACCENTS[0]);
   const style = document.documentElement.style;
   style.setProperty('--accent', base);
   style.setProperty('--accent-hi', high);
@@ -28,12 +31,16 @@ function applyLook() {
 }
 $('#accents').append(...ACCENTS.map(([base, , name]) => h('button', {
   type: 'button', title: name, 'aria-label': name, 'data-accent': base, style: `--swatch:${base}`,
-  onclick: () => { savePref('accent', base); applyLook(); },
+  onclick: () => { savePref('accentChosen', true); savePref('accent', base); applyLook(); },
 })));
 $$('[data-pref]').forEach((c) => {
   const box = c.type === 'checkbox';
   c[box ? 'checked' : 'value'] = PREFS[c.dataset.pref];
-  c.onchange = () => { savePref(c.dataset.pref, box ? c.checked : c.value); applyLook(); };
+  c.onchange = () => {
+    if (c.dataset.pref === 'start') savePref('startChosen', true);
+    savePref(c.dataset.pref, box ? c.checked : c.value);
+    applyLook();
+  };
 });
 applyLook();
 
@@ -129,7 +136,7 @@ function loadShellPanel() {
 }
 
 window.LS_summoned = () => {
-  if (!PREFS.summonSearch || !me || uploadOnly || $('#dialog').open || view === 'import' || view === 'settings') return;
+  if (!PREFS.summonSearch || !me || uploadOnly || $('#dialog').open || view === 'import' || view === 'settings' || view === 'admin') return;
   closePalette();
   $('#q').focus();
   $('#q').select();

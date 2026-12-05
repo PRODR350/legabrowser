@@ -7,6 +7,9 @@ const native = Boolean(window.LS_DESKTOP && window.ipc);
 const SEARCHING = ['explore', 'favorites', 'mine', 'recent'];
 
 let me = null;
+let service = {};          // personnalisation et limites choisies par l'administrateur
+const can = (perm) => Boolean(me) && (me.is_admin || me.perms.includes(perm));
+const canZip = () => can('download') && (me.is_admin || service.zip_downloads);
 let view = 'explore';
 let scope = {};            // folder / collection / favorite / owner : contexte choisi dans la barre latérale
 let items = [], total = 0;
@@ -59,9 +62,14 @@ async function showAuth() {
   const info = await api('/api/auth/me');
   $('#app').hidden = true;
   $('#auth').hidden = false;
+  service = info.service;
+  applyService();
   $('#register-btn').hidden = !info.registration_open;
   $('#auth-hint').textContent = info.first_user
-    ? 'Premier lancement : le compte créé sera administrateur.' : '';
+    ? 'Premier lancement : le compte créé sera administrateur.' : service.welcome;
+  const fields = $('#auth-form').elements;
+  fields.namedItem('invite').hidden = !['invite', 'approval'].includes(info.registration);
+  fields.namedItem('password').placeholder = `Mot de passe (${service.password_min} caractères min.)`;
 }
 
 $('#auth-form').addEventListener('submit', async (e) => {
@@ -69,9 +77,13 @@ $('#auth-form').addEventListener('submit', async (e) => {
   const f = e.target;
   const mode = (e.submitter && e.submitter.dataset.mode) || 'login';
   try {
-    await api(`/api/auth/${mode}`, 'POST', { username: f.username.value, password: f.password.value });
+    const done = await api(`/api/auth/${mode}`, 'POST', { username: f.username.value, password: f.password.value, invite: f.invite.value });
     f.reset();
     $('#auth-error').textContent = '';
+    if (done.pending) {
+      $('#auth-hint').textContent = 'Compte créé : un administrateur doit le valider avant la première connexion.';
+      return;
+    }
     await start();
   } catch (err) { $('#auth-error').textContent = err.message; }
 });
@@ -223,7 +235,8 @@ function openPalette() {
 function closePalette() { $('#palette').hidden = true; }
 async function paletteResults(q) {
   const ql = q.trim().toLowerCase();
-  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['recent', 'Récents'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['beat', 'Boîte à rythmes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages']]
+  const pages = [['home', 'Accueil'], ['explore', 'Explorer'], ['favorites', 'Favoris'], ['recent', 'Récents'], ['mine', 'Mes imports'], ['packs', 'Packs'], ['artists', 'Artistes'], ['beat', 'Boîte à rythmes'], ['wanted', 'Packs voulus'], ['import', 'Importer'], ['settings', 'Réglages'], ['admin', 'Administration']]
+    .filter(([v]) => !$(`#nav [data-view=${v}]`).hidden)
     .map(([v, label]) => ({ group: 'Pages', label, svg: $(`#nav [data-view=${v}] svg`).outerHTML, run: () => showView(v) }));
   const packs = packList.map((p) => ({ group: 'Packs', label: p.name, hint: `${p.count} fichiers`, hue: hash(p.name) % 360,
     run: () => { applyFilters({ pack: String(p.id) }); showView('explore', true); } }));
@@ -427,7 +440,7 @@ function showView(name, keepScope) {
   if (name === 'explore' && !keepScope) scope = {};
   const searching = SEARCHING.includes(name);
   $('#view-search').hidden = !searching;
-  for (const v of ['home', 'packs', 'artists', 'beat', 'wanted', 'import', 'settings']) $(`#view-${v}`).hidden = name !== v;
+  for (const v of ['home', 'packs', 'artists', 'beat', 'wanted', 'import', 'settings', 'admin']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   markScope();
   if (!trail.replaying) remember();
@@ -440,6 +453,7 @@ function showView(name, keepScope) {
   if (name === 'wanted') guard(loadWanted)();
   if (name === 'beat') renderBeat();
   if (name === 'settings') guard(loadSettings)();
+  if (name === 'admin') guard(loadAdmin)();
 }
 $$('#nav button').forEach((b) => (b.onclick = () => showView(b.dataset.view)));
 
@@ -583,9 +597,9 @@ function row(s, index) {
         await loadCollections();
       }) }, ic('minus')),
       s.editable && h('button', { title: 'Modifier les métadonnées', onclick: () => editSample(s) }, ic('edit')),
-      native
+      can('download') && (native
         ? h('button', { title: 'Sauvegarder dans le dossier FL', onclick: guard(() => sendNative('save', targets(s))) }, ic('save'))
-        : h('a', { title: 'Télécharger', href: `/api/samples/${s.id}/download`, download: s.filename }, ic('download'))));
+        : h('a', { title: 'Télécharger', href: `/api/samples/${s.id}/download`, download: s.filename }, ic('download')))));
   s.el = el;
   s.star = star;
   el.addEventListener('click', (e) => { if (!e.target.closest('button,a,input')) select(index, e); });
@@ -947,6 +961,7 @@ async function details(s) {
       h('ul', { className: 'entries' }, zip.entries.map((e) => h('li', {}, h('span', { title: e.name }, e.name), h('small', {}, fmtSize(e.size))))));
   }
   dialog(s.name, body, async () => {
+    if (!can('download')) return toast('Téléchargement non autorisé pour ton compte');
     if (native) return sendNative('save', [s]);
     h('a', { href: `/api/samples/${s.id}/download`, download: s.filename }).click();
   }, native ? 'Sauvegarder' : 'Télécharger', 'Fermer');
@@ -1093,8 +1108,8 @@ async function loadCollections() {
     h('button', { className: 'label', 'data-collection': String(c.id), onclick: () => openScope({ collection: String(c.id) }) },
       c.mine ? c.name : `${c.name} (${c.owner})`),
     h('small', {}, String(c.count)),
-    c.count > 0 && h('a', { className: 'mini', href: `/api/collections/${c.id}/zip`, title: 'Télécharger en ZIP', download: '' }, ic('download')),
-    c.mine && h('button', { className: 'mini', title: c.shared ? 'Partagée : rendre privée' : 'Privée : partager',
+    c.count > 0 && canZip() && h('a', { className: 'mini', href: `/api/collections/${c.id}/zip`, title: 'Télécharger en ZIP', download: '' }, ic('download')),
+    c.mine && (c.shared || can('share')) && h('button', { className: 'mini', title: c.shared ? 'Partagée : rendre privée' : 'Privée : partager',
       onclick: guard(async () => { await api(`/api/collections/${c.id}`, 'PATCH', { shared: !c.shared }); await loadCollections(); }) }, ic(c.shared ? 'globe' : 'lock')),
     c.mine && h('button', { className: 'mini', title: 'Supprimer', onclick: guard(async () => {
       if (!confirm(`Supprimer la collection « ${c.name} » ?`)) return;
@@ -1168,9 +1183,9 @@ async function loadPacks() {
     h('div', { className: 'dim' }, `${p.count} fichiers · ${fmtSize(p.size)}`),
     h('div', { className: 'row' },
       h('button', { className: 'primary', onclick: () => openPack(p.id) }, 'Ouvrir'),
-      h('a', { className: 'button', href: `/api/packs/${p.id}/zip`, download: '' }, 'ZIP'),
+      canZip() && h('a', { className: 'button', href: `/api/packs/${p.id}/zip`, download: '' }, 'ZIP'),
       p.editable && h('button', { className: 'icon', title: 'Modifier le pack', onclick: () => editPack(p) }, ic('edit')),
-      p.editable && p.source === 'up' && h('button', { className: 'icon', title: 'Supprimer le pack', onclick: guard(async () => {
+      p.deletable && p.source === 'up' && h('button', { className: 'icon', title: 'Supprimer le pack', onclick: guard(async () => {
         if (!confirm(`Supprimer définitivement le pack « ${p.name} » et ses ${p.count} fichiers ?`)) return;
         await api(`/api/packs/${p.id}`, 'DELETE');
         await Promise.all([loadPacks(), loadFacets(), loadTree()]);
@@ -1183,7 +1198,9 @@ function editPack(p, after) {
     field('Constructeur', input('vendor', p.vendor, { placeholder: p.maker })),
     field('Genre', input('genre', p.genre)),
     field('Description', h('textarea', { name: 'description', value: p.description })),
-    field('Visibilité', choice('visibility', [['shared', 'Partagé'], ['private', 'Privé']], p.visibility)),
+    // La visibilité appartient au propriétaire ; sans droit de partage, on ne peut que laisser en l'état.
+    (me.is_admin || p.mine) && field('Visibilité', choice('visibility', [['shared', 'Partagé'], ['private', 'Privé']]
+      .filter(([v]) => v === 'private' || v === p.visibility || can('share')), p.visibility)),
   ].filter(Boolean), async (d) => {
     await api(`/api/packs/${p.id}`, 'PATCH', Object.fromEntries(d));
     await Promise.all([loadPacks(), loadFacets(), loadTree(), after?.()]);
@@ -1291,7 +1308,7 @@ optionsForm.onsubmit = (e) => e.preventDefault();
 function nameNext(name) {
   queue.next = name;
   $('#next-name').hidden = !name;
-  $('#next-name span').textContent = name && `Le prochain pack ajouté s’appellera « ${name} ».`;
+  $('#next-name span').textContent = name && `Le prochain pack ajouté s’appellera « ${name} »${can('share') ? ' et sera partagé avec tout le monde' : ''}.`;
 }
 $('#next-name button').onclick = () => nameNext('');
 
@@ -1299,9 +1316,12 @@ function addFiles(list) {
   const options = readOptions();
   const packs = planPacks(list);
   if (!packs.length) return toast('Aucun fichier à envoyer');
-  if (queue.next) { packs[0].name = queue.next; nameNext(''); }
+  // Un pack importé pour répondre à une demande doit être visible de tous.
+  const wished = queue.next && packs[0];
+  if (wished) { wished.name = queue.next; nameNext(''); }
   for (const pack of packs) {
-    const item = { ...pack, auto: pack.name, options, state: 'wait', note: '', el: h('li', {}), size: pack.files.reduce((n, [f]) => n + f.size, 0) };
+    const own = pack === wished && can('share') ? { ...options, visibility: 'shared' } : options;
+    const item = { ...pack, auto: pack.name, options: own, state: 'wait', note: '', el: h('li', {}), size: pack.files.reduce((n, [f]) => n + f.size, 0) };
     queue.items.push(item);
     $('#queue').append(item.el);
     paint(item);
@@ -1544,6 +1564,7 @@ importView.addEventListener('drop', guard(async (e) => {
 
 /* ---------- réglages et analyse ---------- */
 async function loadSettings() {
+  guard(loadAccount)();
   const s = await api('/api/status');
   $('#native-panel').hidden = !native;
   loadShellPanel();
@@ -1607,12 +1628,20 @@ async function linkDevice() {
   window.ipc.postMessage(JSON.stringify({ cmd: 'device', token }));
 }
 
+/** La page choisie sur cet appareil, sinon celle que propose le service. */
+function startPage() {
+  const page = PREFS.startChosen || PREFS.start !== 'home' || !service.start_page ? PREFS.start : service.start_page;
+  return (service.modules_off || []).includes(page) ? 'home' : page;
+}
+
 async function start() {
   const info = await api('/api/auth/me');
   if (!info.user) return showAuth();
   me = info.user;
+  service = info.service;
   $('#auth').hidden = true;
   $('#app').hidden = false;
+  applyService();
   $('#who').textContent = me.username + (me.is_admin ? ' (admin)' : '');
   $('#who').dataset.initial = me.username.slice(0, 1).toUpperCase();
   const note = $('select[data-f=key]');
@@ -1626,7 +1655,7 @@ async function start() {
   trail.list = [];
   trail.at = -1;
   if (location.hash) showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : initial.recent ? 'recent' : 'explore', true);
-  else showView(PREFS.start);
+  else showView(startPage());
   watchScan();
 }
 // L'accueil vient d'un script chargé après celui-ci.

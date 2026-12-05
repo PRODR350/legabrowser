@@ -17,7 +17,6 @@ services:
       - type: bind
         source: /DATA/Media/Samples
         target: /library
-        read_only: true
       - type: volume
         source: data
         target: /data

@@ -648,3 +648,39 @@ html.ls-mini footer label{order:2}
 html.ls-mini :is(#project-bpm,#tap,footer label~span){order:3}
 html.ls-mini .cards{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin:0}
 html.ls-mini .home-cols{grid-template-columns:minmax(0,1fr)}
+
+/* administration et compte */
+.auth h1 b{font-weight:inherit}
+#announce{position:sticky;top:0;z-index:7}
+.notice{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 14px;border-radius:10px;border:1px solid var(--accent-line);background:color-mix(in srgb,var(--accent) 16%,var(--surface));white-space:pre-line}
+.notice.warn{border-color:#ffc65c66;background:color-mix(in srgb,var(--gold) 16%,var(--surface))}
+.panel.wide{max-width:1100px}
+#admin-body{margin-top:16px}
+#admin-body .bar{margin-bottom:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-width:1100px;margin-bottom:14px}
+.tile{display:flex;flex-direction:column;gap:2px;padding:14px 16px;border-radius:12px;background:var(--surface);border:1px solid var(--line)}
+.tile b{font:700 21px var(--display)}
+.tile small{color:var(--dim)}
+.tile.warn{border-color:#ffc65c66}
+.scroll{overflow-x:auto}
+table.grid{width:100%;border-collapse:collapse;font-size:12.5px}
+.grid th{text-align:left;font-weight:600;color:var(--faint);padding:6px 10px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+.grid td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle;overflow-wrap:anywhere}
+.grid tr:hover td{background:var(--hover)}
+.grid .row{flex-wrap:wrap;gap:5px}
+.grid button,.grid select{padding:4px 9px;font-size:12px}
+.grid .tags{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.block{display:block}
+.chip.warn{background:#ffc65c24;color:var(--gold)}
+.chip.bad,button.danger{color:var(--danger)}
+.chip.bad{background:#ff6b8124}
+.setting{display:flex;flex-direction:column;gap:5px;color:var(--dim);font-size:12.5px}
+.setting input:not([type=checkbox]):not([type=color]),.setting textarea,.setting select{max-width:520px;color:var(--text)}
+.setting input[type=color]{width:48px;height:32px;padding:3px;flex:none}
+.panel textarea{resize:vertical}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin-bottom:10px}
+.sessions{list-style:none;margin:0;padding:0}
+.sessions li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.sessions li>div{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+.sessions small{flex-basis:100%}
+#password-form{margin-bottom:14px}

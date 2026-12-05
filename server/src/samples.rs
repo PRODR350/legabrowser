@@ -1,8 +1,10 @@
 //! Lecture, téléchargement, édition et favoris.
 
+use crate::storage;
 use crate::auth::{random_token, User};
 use crate::db::now;
 use crate::error::{bad, forbidden, not_found, Res};
+use crate::policy::audit;
 use crate::{analyze, formats, meta, scan, search, Shared};
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -41,7 +43,7 @@ pub async fn serve(path: PathBuf, req: Request) -> Res<Response> {
 
 fn locate(app: &Shared, user: &User, id: i64) -> Res<(PathBuf, search::Sample)> {
     let s = search::one(&app.db.lock().unwrap(), user, id)?;
-    Ok((app.root_dir(&s.root).join(&s.rel_path), s))
+    Ok((storage::file_path(app, &s.root, &s.rel_path), s))
 }
 
 #[derive(Deserialize)]
@@ -115,6 +117,12 @@ fn count_download(app: &Shared, id: i64) -> Res<()> {
     Ok(())
 }
 
+pub fn note_download(app: &Shared, user: &User, what: &str) {
+    if app.policy().audit_downloads {
+        audit(app, Some((user.id, &user.username)), "download", what, "");
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Download {
     /// Copie automatique vers l'onglet FL : elle ne compte pas dans la popularité.
@@ -129,9 +137,11 @@ pub async fn download(
     Query(d): Query<Download>,
     req: Request,
 ) -> Res<Response> {
+    user.need("download")?;
     let (path, s) = locate(&app, &user, id)?;
     if d.sync == 0 {
         count_download(&app, id)?;
+        note_download(&app, &user, &s.filename);
     }
     let mut r = serve(path, req).await?;
     r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&s.filename));
@@ -140,6 +150,7 @@ pub async fn download(
 
 /// Lien temporaire utilisé par l'application de bureau, qui n'a pas le cookie de session.
 pub async fn ticket(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<serde_json::Value>> {
+    user.need("download")?;
     let (_, s) = locate(&app, &user, id)?;
     let token = random_token();
     let mut t = app.tickets.lock().unwrap();
@@ -160,8 +171,10 @@ pub async fn redeem(State(app): State<Shared>, Path(token): Path<String>, req: R
         .filter(|v| v.1 > now())
         .map(|v| (v.0, v.2.clone()))
         .ok_or_else(not_found)?;
+    user.need("download")?;
     let (path, s) = locate(&app, &user, id)?;
     count_download(&app, id)?;
+    note_download(&app, &user, &s.filename);
     let mut r = serve(path, req).await?;
     r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&s.filename));
     Ok(r)
