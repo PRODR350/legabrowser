@@ -1,8 +1,8 @@
 {
   "id": "io.github.prodr350.legabrowser",
   "title": "LegaBrowser",
-  "tagline": "Bibliothèque partagée de samples, presets et MIDI, auto-hébergée",
   "description": "Bibliothèque auto-hébergée de samples, presets, MIDI et projets, avec une application Windows pour glisser les fichiers dans FL Studio. Le premier compte créé est administrateur, à créer dès l'installation. Associer le dossier /library à ton dossier de samples.",
+  "tagline": "Bibliothèque partagée de samples, presets et MIDI, auto-hébergée",
   "tips": {
     "before_install": "Associe le dossier /library à ton dossier de samples, puis crée le premier compte (administrateur) dès l'installation."
   }
