@@ -37,6 +37,22 @@ $$('[data-pref]').forEach((c) => {
 });
 applyLook();
 
+/* ---------- enchaînement automatique ---------- */
+function syncAutoNext() {
+  const button = $('#auto');
+  button.classList.toggle('on', PREFS.autoNext);
+  button.setAttribute('aria-pressed', PREFS.autoNext);
+  $('[data-pref=autoNext]').checked = PREFS.autoNext;
+}
+function setAutoNext(on) {
+  savePref('autoNext', on);
+  if (on && audio.loop) toggleLoop();
+  syncAutoNext();
+}
+$('#auto').onclick = () => setAutoNext(!PREFS.autoNext);
+$('[data-pref=autoNext]').addEventListener('change', (e) => setAutoNext(e.target.checked));
+syncAutoNext();
+
 /* ---------- le lecteur retrouve son état ---------- */
 const volumeInput = $('#volume'), bpmInput = $('#project-bpm'), syncInput = $('#sync');
 volumeInput.value = PREFS.volume;
@@ -54,13 +70,9 @@ $('#results').addEventListener('click', (e) => {
   const i = items.findIndex((s) => s.el === e.target.closest('.sample'));
   if (i >= 0 && playableFile(items[i])) play(i);
 });
+// La suite vient de la liste d'où le son est parti, même si l'on consulte autre chose entre-temps.
 audio.addEventListener('ended', () => {
-  if (!PREFS.autoNext || deck !== audio || !SEARCHING.includes(view) || items[cursor] !== current) return;
-  const next = items.findIndex((s, i) => i > cursor && playableFile(s));
-  if (next < 0) return;
-  select(next);
-  play(next);
-  items[next].el.scrollIntoView({ block: 'nearest' });
+  if (PREFS.autoNext && deck === audio) guard(advance)(playlist, (s) => s.family === 'audio');
 });
 $('#q').addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowDown' || !SEARCHING.includes(view) || !items.length) return;

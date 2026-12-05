@@ -207,11 +207,13 @@
 
     <section id="view-import" hidden>
       <h2>Importer</h2>
-      <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici tes ZIP, tes RAR ou tes dossiers</b><small>Autant que tu veux : un pack par archive ou par dossier, nommé tout seul. L’envoi démarre aussitôt et continue pendant que tu navigues.</small>
+      <div id="drop" class="drop"><span class="drop-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span><b>Glisse ici tes ZIP, tes RAR et tes dossiers, tous ensemble</b><small>Autant que tu veux : un pack par archive ou par dossier, nommé tout seul. Les archives rangées dans d’autres archives sont ouvertes aussi. L’envoi démarre aussitôt et continue pendant que tu navigues.</small>
         <div class="row">
           <label class="button primary">Choisir des fichiers<input id="pick-files" type="file" multiple hidden></label>
           <label class="button">Choisir un dossier<input id="pick-folder" type="file" webkitdirectory hidden></label>
+          <label class="button" title="Chaque sous-dossier, ZIP ou RAR du dossier choisi devient un pack">Plusieurs packs d’un dossier<input id="pick-collection" type="file" webkitdirectory hidden></label>
         </div>
+        <small id="reading" role="status" hidden></small>
       </div>
       <div id="next-name" class="row" hidden><span></span><button type="button" class="mini">Annuler</button></div>
       <details id="import-options">
@@ -264,7 +266,7 @@
         <label class="check"><input type="checkbox" data-pref="compact"> Liste compacte : plus de fichiers à l’écran</label>
         <h3>Écoute et démarrage</h3>
         <label class="check"><input type="checkbox" data-pref="clickPlay"> Écouter dès le clic sur un fichier</label>
-        <label class="check"><input type="checkbox" data-pref="autoNext"> Enchaîner : passer au fichier suivant à la fin de l’écoute (sans la boucle)</label>
+        <label class="check"><input type="checkbox" data-pref="autoNext"> Enchaîner : passer au son suivant à la fin de l’écoute (bouton « Auto » du lecteur)</label>
         <label class="check"><input type="checkbox" data-pref="summonSearch"> Placer le curseur dans la recherche quand le raccourci ouvre la fenêtre</label>
         <div class="row"><span class="dim">Ouvrir sur</span><select data-pref="start" aria-label="Page d’ouverture"><option value="home">Accueil</option><option value="explore">Explorer</option><option value="favorites">Favoris</option><option value="recent">Récents</option></select><button type="button" id="show-shortcuts">Raccourcis clavier (?)</button></div>
       </div>
@@ -287,6 +289,7 @@
     <button id="play" title="Lecture (Espace)"><svg viewBox="0 0 24 24" class="fill i-play" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><svg viewBox="0 0 24 24" class="fill i-pause" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg></button>
     <button id="next" title="Suivant"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="m6 5 9 7-9 7z"/><path d="M18 5v14" class="stroke"/></svg></button>
     <button id="loop" title="Boucle (L)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></button>
+    <button id="auto" type="button" title="Enchaînement : le son suivant démarre quand celui-ci est fini (A)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h11M3 12h8M3 18h8"/><path d="m15 11 6 4.5-6 4.5z"/></svg>Auto</button>
     <div id="art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div><div id="now"><b>Aucun sample</b><small>Double-clic sur un sample pour l'écouter</small></div>
     <select id="instrument" title="Son de la pré-écoute MIDI"></select>
     <span id="time">0:00</span><canvas id="big-wave" width="800" height="44" title="Clic : se placer · Glisser : répéter un passage"></canvas><span id="length">0:00</span>
@@ -307,6 +310,7 @@
 <div id="toast" hidden></div>
 <audio id="audio"></audio>
 <script src="/midi.js"></script>
+<script src="/player.js"></script>
 <script src="/app.js"></script>
 <script src="/artists.js"></script>
 <script src="/home.js"></script>

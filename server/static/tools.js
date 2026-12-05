@@ -148,7 +148,7 @@ function showShortcuts() {
   const rows = [
     window.LS_SHELL && hotkey && [hotkey.replace('Super', 'Windows'), 'Afficher ou masquer LegaBrowser, depuis n’importe quel programme'],
     ['Ctrl K', 'Palette de commandes'], ['/', 'Rechercher'], ['↓ dans la recherche', 'Passer aux résultats'],
-    ['Espace', 'Lecture / pause'], ['↑ ↓', 'Fichier précédent / suivant'], ['F', 'Favori'], ['L', 'Boucle'],
+    ['Espace', 'Lecture / pause'], ['↑ ↓', 'Fichier précédent / suivant'], ['F', 'Favori'], ['L', 'Boucle'], ['A', 'Enchaînement automatique'],
     ['C', 'Ajouter à une collection'], ['S', 'Sons compatibles'], ['B', 'Mettre dans la boîte à rythmes'], ['R', 'Un son au hasard'], ['T', 'Tap tempo'],
     ['Glisser sur la forme d’onde', 'Répéter un passage ; un clic l’annule'],
     window.LS_SHELL && ['M', 'Mini lecteur'], ['Alt ← →', 'Précédent / suivant'], ['Clic droit', 'Toutes les actions d’un fichier'], ['?', 'Cette aide'],

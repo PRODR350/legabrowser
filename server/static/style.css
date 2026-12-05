@@ -253,7 +253,7 @@ main>section{animation:enter .2s ease-out}
 .list-head button.desc::after{content:"↓";opacity:1}
 #view-search:has(#results>.empty) .list-head{visibility:hidden}
 #results{display:flex;flex-direction:column;transition:opacity .2s}
-#results.loading{opacity:.45;pointer-events:none}
+#results.loading{opacity:.55;transition:opacity .15s .25s}
 .sample{height:60px;flex-shrink:0;cursor:grab;user-select:none;transition:background-color .1s}
 .sample:hover{background:var(--surface)}
 .sample.selected{background:var(--surface-2)}
@@ -428,6 +428,8 @@ footer>button svg{width:16px;height:16px}
 #play .i-pause,#play.is-playing .i-play{display:none}
 #play.is-playing .i-pause{display:block}
 #loop.on{color:var(--accent-2);background:#34d9ae17}
+footer>#auto{width:auto;display:flex;flex-shrink:0;align-items:center;gap:4px;padding:0 9px;border-radius:18px;font-size:12px}
+#auto.on{color:var(--accent-2);background:#34d9ae17}
 #art{display:grid;place-items:center;color:var(--faint);width:46px;height:46px;flex-shrink:0;margin-left:10px;border-radius:6px;background:var(--surface-2);border:1px solid var(--line)}
 #art svg{width:18px;height:18px}
 #art{overflow:hidden}

@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Niveaux d'archives rangées dans d'autres archives qui sont ouvertes.
-const DEPTH: u32 = 2;
+const DEPTH: u32 = 8;
 
 /// Un nom réduit à ses lettres et chiffres, pour reconnaître le même sous deux écritures.
 pub fn bare(s: &str) -> String {
@@ -249,6 +249,23 @@ mod tests {
         unpacker.import(&song, Path::new("My Song.zip"), "My Song", true, &files).unwrap();
         assert!(files.join("My Song.zip").is_file());
         assert!(!files.join("Song.flp").exists());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn archives_nested_several_levels_deep_are_all_opened() {
+        let work = std::env::temp_dir().join(format!("ls-unpack-{}", random_token()));
+        let files = work.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let pack = work.join("pack.zip");
+        zipped(&pack, &[("Level 5/s5.wav", b"5")]);
+        for level in (1..5).rev() {
+            let inner = std::fs::read(&pack).unwrap();
+            zipped(&pack, &[(&format!("s{level}.wav"), b"s"), (&format!("Level {}.zip", level + 1), &inner)]);
+        }
+        let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+        unpacker.import(&pack, Path::new("Pack.zip"), "Pack", true, &files).unwrap();
+        assert!(files.join("Level 2/Level 3/Level 4/Level 5/s5.wav").is_file());
         std::fs::remove_dir_all(work).unwrap();
     }
 

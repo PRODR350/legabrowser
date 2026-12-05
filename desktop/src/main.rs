@@ -231,6 +231,9 @@ fn main() -> anyhow::Result<()> {
     // Ombre et bords redimensionnables natifs malgré l'absence de barre système.
     #[cfg(windows)]
     let builder = tao::platform::windows::WindowBuilderExtWindows::with_undecorated_shadow(builder, true);
+    // La fenêtre ne prend pas les fichiers déposés : ils doivent arriver à la page.
+    #[cfg(windows)]
+    let builder = tao::platform::windows::WindowBuilderExtWindows::with_drag_and_drop(builder, false);
     let window = builder.build(&event_loop)?;
     dark_frame(&window);
     let mut shell = (!upload).then(|| {

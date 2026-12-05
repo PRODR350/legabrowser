@@ -48,6 +48,9 @@ fn locate(app: &Shared, user: &User, id: i64) -> Res<(PathBuf, search::Sample)> 
 pub struct AudioQuery {
     #[serde(default)]
     preview: Option<String>,
+    /// Version du fichier dans l'adresse (sa taille) : la réponse peut alors rester en cache.
+    #[serde(default)]
+    v: Option<String>,
 }
 
 pub async fn audio(
@@ -76,7 +79,11 @@ pub async fn audio(
         }
         path = cache;
     }
-    serve(path, req).await
+    let mut r = serve(path, req).await?;
+    if q.v.is_some() && r.status().is_success() {
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=604800"));
+    }
+    Ok(r)
 }
 
 /// Liste le contenu d'une archive ZIP sans l'extraire.

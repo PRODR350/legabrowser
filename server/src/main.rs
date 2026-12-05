@@ -130,6 +130,7 @@ fn router(app: Shared) -> Router {
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/midi.js", asset!("midi.js", "text/javascript; charset=utf-8"))
+        .route("/player.js", asset!("player.js", "text/javascript; charset=utf-8"))
         .route("/beat.js", asset!("beat.js", "text/javascript; charset=utf-8"))
         .route("/artists.js", asset!("artists.js", "text/javascript; charset=utf-8"))
         .route("/home.js", asset!("home.js", "text/javascript; charset=utf-8"))

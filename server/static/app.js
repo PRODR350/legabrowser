@@ -12,6 +12,8 @@ let scope = {};            // folder / collection / favorite / owner : contexte 
 let items = [], total = 0;
 let selected = new Set(), cursor = -1, current = null;
 let seed = 1, requestNo = 0;
+// Réponses de recherche récentes : revenir sur une frappe ou un filtre ne redemande rien au serveur.
+const answers = new Map();
 const tickets = new Map();
 
 function h(tag, props, ...children) {
@@ -26,9 +28,11 @@ function h(tag, props, ...children) {
   return el;
 }
 
-async function api(path, method = 'GET', body) {
+async function api(path, method = 'GET', body, signal) {
+  if (method !== 'GET') answers.clear();
   const r = await fetch(path, {
     method,
+    signal,
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -108,17 +112,17 @@ function applyFilters(params) {
 const queryString = () => new URLSearchParams(filters()).toString();
 
 let debounce;
-function changed(delay = 200) {
+function changed(delay = 60) {
   clearTimeout(debounce);
-  debounce = setTimeout(guard(() => search()), delay);
+  debounce = setTimeout(guard(() => search(false, true)), delay);
 }
 $('#q').addEventListener('input', () => {
   if (!SEARCHING.includes(view)) showView('explore');
-  changed(300);
+  changed();
 });
 for (const c of controls) c.addEventListener('input', () => {
   if (c.dataset.f === 'sort' && c.value === 'random') seed = 1 + Math.floor(Math.random() * 99999);
-  changed(c.type === 'number' ? 400 : 0);
+  changed(c.type === 'number' ? 200 : 0);
 });
 $('#reset').onclick = () => { applyFilters({}); showView('explore'); };
 
@@ -280,28 +284,58 @@ $('#pal-q').addEventListener('keydown', (e) => {
 });
 $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
 
-async function search(append = false) {
+const FRESH = 30000;
+let asking, awaited = 0, warming;
+async function search(append = false, reuse = false) {
   const no = ++requestNo;
+  if (!append) awaited = no;
+  asking?.abort();
+  asking = new AbortController();
   const params = new URLSearchParams(filters());
   history.replaceState(null, '', params.toString() ? `#${params}` : location.pathname);
   params.set('limit', PAGE);
   params.set('offset', append ? items.length : 0);
   params.set('seed', seed);
   if (params.has('recent')) params.set('ids', recentIds().join(',') || '0');
-  $('#results').classList.add('loading');
-  let data;
-  try { data = await api(`/api/samples?${params}`); } finally { if (no === requestNo) $('#results').classList.remove('loading'); }
-  if (no !== requestNo) return;
+  const query = `/api/samples?${params}`;
+  const known = reuse && answers.get(query);
+  let data = known && Date.now() - known.at < FRESH && structuredClone(known.data);
+  if (!data) {
+    if (!append) $('#results').classList.add('loading');
+    try { data = await api(query, 'GET', undefined, asking.signal); }
+    catch (e) {
+      if (no !== requestNo) return;
+      $('#results').classList.remove('loading');
+      throw e;
+    }
+    if (no !== requestNo) return;
+    answers.delete(query);
+    answers.set(query, { at: Date.now(), data: structuredClone(data) });
+    if (answers.size > 40) answers.delete(answers.keys().next().value);
+  }
+  $('#results').classList.remove('loading');
+  awaited = 0;
   if (SEARCHING.includes(view) && trail.list[trail.at]?.view === view) trail.list[trail.at].query = filters();
   total = data.total;
-  if (!append) { items = []; selected.clear(); cursor = -1; $('#results').replaceChildren(); }
+  if (!append) {
+    waveSight.disconnect();
+    items = []; selected.clear(); cursor = -1; $('#results').replaceChildren();
+    if (reuse) $('main').scrollTop = 0;
+  }
   const start = items.length;
   if (params.has('recent') && !sortSelect.value) byRecency(data.items);
   items.push(...data.items);
   data.items.forEach((s, i) => $('#results').append(row(s, start + i)));
   if (!items.length) $('#results').append(h('div', { className: 'empty' }, params.has('recent') && !recentIds().length ? 'Rien écouté pour le moment.' : 'Aucun fichier ne correspond.'));
   $('#count').textContent = `${total} fichier${total > 1 ? 's' : ''}`;
-  $('#more').hidden = items.length >= total;
+  $('#more').hidden = items.length >= total || !data.items.length;
+  // Ré-observer redemande un avis : le bouton peut être resté à portée après l'ajout.
+  nextPage.unobserve($('#more'));
+  nextPage.observe($('#more'));
+  if (!append) {
+    clearTimeout(warming);
+    warming = setTimeout(() => Sounds.prefetch(items.filter((s) => s.family === 'audio').slice(0, 4)), 200);
+  }
   crumbs();
   markScope();
   syncFilterUi();
@@ -310,7 +344,15 @@ async function search(append = false) {
     : scope.folder ? scope.folder.split('/').pop()
     : { favorites: 'Favoris', mine: 'Mes imports', recent: 'Récents' }[view] || 'Explorer';
 }
-$('#more').onclick = guard(() => search(true));
+let following;
+// Une seule page suivante à la fois, et jamais par-dessus une nouvelle recherche.
+function loadMore() {
+  if (awaited) return Promise.resolve();
+  return (following ||= search(true).finally(() => (following = null)));
+}
+$('#more').onclick = guard(loadMore);
+const nextPage = new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) guard(loadMore)(); },
+  { root: $('main'), rootMargin: '0px 0px 1200px' });
 
 function crumbs() {
   const el = $('#crumbs');
@@ -486,12 +528,24 @@ const fmtBpm = (b) => (b == null ? '—' : String(Math.round(b * 10) / 10));
 
 const coverImage = (pack, className) => h('img', { className, src: `/api/packs/${pack}/cover`, alt: '', loading: 'lazy', draggable: false, onerror: (e) => e.target.remove() });
 
+// Les formes d'onde ne sont dessinées qu'à l'approche de l'écran.
+const waveSight = new IntersectionObserver((seen) => {
+  for (const { target, isIntersecting } of seen) {
+    if (!isIntersecting) continue;
+    waveSight.unobserve(target);
+    drawWave(target, target.peaks);
+  }
+}, { root: $('main'), rootMargin: '600px 0px' });
+
 function row(s, index) {
   const sound = s.family === 'audio', playable = sound || isScore(s);
   const wave = sound ? h('canvas', { width: 300, height: 64 })
     : h('div', { className: 'file', title: s.info },
       h('b', {}, `.${s.ext}`), h('span', {}, s.info || (s.status === 2 ? 'illisible' : FAMILIES[s.family])));
-  if (sound) requestAnimationFrame(() => drawWave(wave, s.peaks));
+  if (sound) {
+    wave.peaks = s.peaks;
+    waveSight.observe(wave);
+  }
   const chip = (filter, value, label = value, kind = 'chip') => h('button', { type: 'button', className: kind, onclick: () => filterBy(filter, value) }, label);
   const star = h('button', { title: 'Favori (F)', className: s.favorite ? 'on' : '', onclick: guard(() => toggleFavorite(s)) }, ic('star'));
   const el = h('div', { className: 'sample', draggable: true, title: s.rel_path },
@@ -536,6 +590,11 @@ function row(s, index) {
   s.star = star;
   el.addEventListener('click', (e) => { if (!e.target.closest('button,a,input')) select(index, e); });
   el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a,input')) activate(index); });
+  // Le son commence à arriver dès que la souris s'arrête sur la ligne : le clic le trouve prêt.
+  let hover;
+  el.addEventListener('pointerenter', () => (hover = setTimeout(() => Sounds.warm(s), 60)));
+  el.addEventListener('pointerleave', () => clearTimeout(hover));
+  el.addEventListener('pointerdown', () => Sounds.warm(s));
   draggableFile(el, s, () => targets(s));
   return el;
 }
@@ -630,17 +689,17 @@ window.LS_native = (m) => {
 $$('[data-native]').forEach((b) => (b.onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: b.dataset.native }))));
 
 /* ---------- lecteur ---------- */
-const audio = $('#audio');
-// Le lecteur pilote l'élément audio ou, pour un MIDI, scoreDeck qui en imite l'interface.
+const audio = Sounds.player($('#audio'));
+// Le lecteur pilote celui des samples ou, pour un MIDI, scoreDeck qui en imite l'interface.
 let deck = audio;
 const progress = () => (deck.duration ? deck.currentTime / deck.duration : 0);
-// Passage du son répété en boucle : [début, fin] en fraction de sa durée.
-let region = null;
 function drawPlayer() {
   if (!current) return;
   const canvas = $('#big-wave');
   if (deck === scoreDeck) return scoreDeck.draw(canvas);
   drawWave(canvas, current.peaks, progress());
+  // Passage du son répété en boucle : [début, fin] en fraction de sa durée.
+  const region = audio.region;
   if (!region) return;
   const g = canvas.getContext('2d');
   g.fillStyle = `${waveColors[2]}40`;
@@ -679,16 +738,22 @@ async function playScore(s) {
   drawPlayer();
   await scoreDeck.fillChoices($('#instrument'));
 }
+let playlist = [];  // liste d'où vient le son en cours : l'enchaînement la suit même si l'écran change
+const heard = [];   // sons quittés, pour revenir en arrière quand la liste ne le permet pas
 function play(index) {
   const s = items[index];
   if (!s) return;
   if (!selected.has(s.id)) select(index);
   cursor = index;
+  playSample(s, items);
+}
+function playSample(s, list, keep = true) {
   const midi = isScore(s);
   if (!midi && s.family !== 'audio') return;
   if (current && current !== s && current.family === 'audio' && current.el) drawWave(current.el.querySelector('canvas'), current.peaks);
   deck.pause();
-  region = null;
+  if (keep && current && current.id !== s.id && heard.push([current, playlist]) > 100) heard.shift();
+  playlist = list;
   current = s;
   noteRecent(s);
   deck = midi ? scoreDeck : audio;
@@ -707,12 +772,48 @@ function play(index) {
     guard(() => playScore(s))();
     return;
   }
-  audio.src = `/api/samples/${s.id}/audio?preview=1`;
+  audio.load(s);
   audio.loop = $('#loop').classList.contains('on');
   rate();
   audio.play().catch((e) => { if (e.name !== 'AbortError') toast('Lecture impossible'); });
   drawPlayer();
+  const at = list.findIndex((x) => x.id === s.id);
+  Sounds.prefetch([...list.slice(at + 1, at + 5), ...list.slice(Math.max(0, at - 1), Math.max(0, at))]);
 }
+// Voisin d'un son dans une liste, parmi ceux qui s'écoutent.
+function neighbour(d, list, accepts = playableFile) {
+  let i = list.findIndex((x) => x.id === current?.id);
+  if (i < 0) return null;
+  for (i += d; i >= 0 && i < list.length; i += d) if (accepts(list[i])) return { list, s: list[i] };
+  return null;
+}
+function follow({ list, s }, keep) {
+  const i = items.findIndex((x) => x.id === s.id);
+  if (list !== items || i < 0) return playSample(s, list, keep);
+  select(i);
+  cursor = i;
+  playSample(s, items, keep);
+  if (SEARCHING.includes(view)) s.el.scrollIntoView({ block: 'nearest' });
+}
+const shownList = () => (items.some((x) => x.id === current?.id) ? items : playlist);
+async function advance(list, accepts) {
+  let next = neighbour(1, list, accepts);
+  // Fin de la page affichée : la suite des résultats est chargée avant de continuer.
+  if (!next && list === items && items.length < total) {
+    await loadMore();
+    next = neighbour(1, items, accepts);
+  }
+  if (next) follow(next);
+}
+// Les boutons partent du son en cours, quelle que soit la ligne sélectionnée.
+function playPrevious() {
+  if (!current) return step(-1);
+  const before = neighbour(-1, shownList());
+  if (before) return follow(before);
+  const last = heard.pop();
+  if (last) follow({ s: items.find((x) => x.id === last[0].id) || last[0], list: items.some((x) => x.id === last[0].id) ? items : last[1] }, false);
+}
+const playNext = () => (current ? guard(advance)(shownList()) : step(1));
 const togglePlay = () => (!current ? play(Math.max(cursor, 0)) : deck.paused ? deck.play() : deck.pause());
 function step(d) {
   const i = Math.min(items.length - 1, Math.max(0, cursor + d));
@@ -724,10 +825,12 @@ function step(d) {
 function toggleLoop() {
   audio.loop = scoreDeck.loop = $('#loop').classList.toggle('on');
   savePref('loop', audio.loop);
+  // Un son en boucle ne finit jamais : la boucle et l'enchaînement s'excluent.
+  if (audio.loop && PREFS.autoNext) setAutoNext(false);
 }
 $('#play').onclick = togglePlay;
-$('#prev').onclick = () => step(-1);
-$('#next').onclick = () => step(1);
+$('#prev').onclick = playPrevious;
+$('#next').onclick = playNext;
 $('#loop').onclick = toggleLoop;
 $('#sync').onchange = rate;
 $('#project-bpm').oninput = rate;
@@ -753,7 +856,6 @@ for (const d of [audio, scoreDeck]) {
 }
 (function animate() {
   if (current && !deck.paused && deck.duration) {
-    if (region && deck === audio && audio.currentTime >= region[1] * audio.duration) audio.currentTime = region[0] * audio.duration;
     drawPlayer();
     if (deck === audio && current.el && current.el.isConnected) drawWave(current.el.querySelector('canvas'), current.peaks, progress());
   }
@@ -780,19 +882,19 @@ $('#big-wave').onpointermove = (e) => {
   if (!sweep || !e.buttons || (!sweep.moved && Math.abs(e.clientX - sweep.x) < 6)) return;
   sweep.moved = true;
   const to = waveAt(e);
-  region = [Math.min(sweep.from, to), Math.max(sweep.from, to)];
+  audio.region = [Math.min(sweep.from, to), Math.max(sweep.from, to)];
   drawPlayer();
 };
 $('#big-wave').onpointerup = () => {
   if (!sweep?.moved) return;
-  audio.currentTime = region[0] * audio.duration;
+  audio.currentTime = audio.region[0] * audio.duration;
   if (audio.paused) audio.play();
 };
 $('#big-wave').onclick = (e) => {
   // La fin d'un glissé déclenche aussi un clic : il ne doit pas effacer le passage.
   if (sweep?.moved) return (sweep = null);
   if (!current || !deck.duration) return;
-  region = null;
+  audio.region = null;
   const r = e.target.getBoundingClientRect(), x = e.clientX - r.left;
   deck.currentTime = deck === scoreDeck ? scoreDeck.timeAt(x, r.width) : (x / r.width) * audio.duration;
   drawPlayer();
@@ -804,6 +906,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'arrowdown' && view !== 'artists') step(1);
   else if (k === 'arrowup' && view !== 'artists') step(-1);
   else if (k === 'l') toggleLoop();
+  else if (k === 'a') setAutoNext(!PREFS.autoNext);
   else if (k === 'f' && items[cursor] && view !== 'artists') guard(() => toggleFavorite(items[cursor]))();
   else return;
   e.preventDefault();
@@ -1361,16 +1464,24 @@ window.addEventListener('beforeunload', (e) => {
   if (queue.items.some((i) => ['wait', 'send', 'server'].includes(i.state))) e.preventDefault();
 });
 
-async function walkEntry(entry, prefix, out) {
-  if (entry.isFile) {
-    out.push([await new Promise((ok, ko) => entry.file(ok, ko)), prefix + entry.name]);
-  } else {
-    const reader = entry.createReader();
+// Un fichier ou un dossier illisible (chemin trop long, droits) est compté et sauté : le reste part quand même.
+async function walkEntry(entry, prefix, report) {
+  try {
+    if (entry.isFile) {
+      const file = await new Promise((ok, ko) => entry.file(ok, ko));
+      report.read();
+      return [[file, prefix + entry.name]];
+    }
+    const reader = entry.createReader(), out = [];
     for (;;) {
       const batch = await new Promise((ok, ko) => reader.readEntries(ok, ko));
-      if (!batch.length) break;
-      for (const child of batch) await walkEntry(child, `${prefix}${entry.name}/`, out);
+      if (!batch.length) return out;
+      const parts = await Promise.all(batch.map((child) => walkEntry(child, `${prefix}${entry.name}/`, report)));
+      for (const part of parts) for (const found of part) out.push(found);
     }
+  } catch {
+    report.lost++;
+    return [];
   }
 }
 const fromInput = (e) => {
@@ -1380,6 +1491,12 @@ const fromInput = (e) => {
 };
 $('#pick-files').onchange = fromInput;
 $('#pick-folder').onchange = fromInput;
+// La fenêtre de Windows ne laisse choisir qu'un dossier : ici, chacun de ses sous-dossiers, ZIP et RAR fait un pack.
+$('#pick-collection').onchange = (e) => {
+  const list = [...e.target.files].map((f) => [f, (f.webkitRelativePath || f.name).replace(/^[^/]*\//, '')]);
+  e.target.value = '';
+  addFiles(list);
+};
 // Un fichier lâché à côté de la zone ne doit pas remplacer la page.
 for (const type of ['dragover', 'drop']) {
   window.addEventListener(type, (e) => {
@@ -1394,10 +1511,35 @@ importView.addEventListener('drop', guard(async (e) => {
   drop.classList.remove('over');
   const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   const plain = [...e.dataTransfer.files].map((f) => [f, f.name]);
-  if (!entries.length && !plain.length) return;
-  const out = [];
-  for (const entry of entries) await walkEntry(entry, '', out);
-  addFiles(entries.length ? out : plain);
+  if (!entries.length) {
+    if (plain.length) return addFiles(plain);
+    return toast('Rien de lisible dans ce dépôt : passe par les boutons « Choisir »');
+  }
+  const note = $('#reading');
+  let count = 0, name = '';
+  const say = () => (note.textContent = `Lecture de ${name}… ${plural(count, 'fichier')}`);
+  const report = { lost: 0, read: () => { if (++count % 50 === 0) say(); } };
+  // Les fichiers lâchés partent ensemble ; chaque dossier rejoint la file dès qu'il est lu.
+  const files = entries.filter((x) => x.isFile), folders = entries.filter((x) => !x.isFile);
+  note.hidden = false;
+  try {
+    if (files.length) {
+      name = plural(files.length, 'fichier déposé', 'fichiers déposés');
+      say();
+      const list = (await Promise.all(files.map((x) => walkEntry(x, '', report)))).flat();
+      if (list.length) addFiles(list);
+    }
+    for (const folder of folders) {
+      name = `« ${folder.name} »`;
+      say();
+      const list = await walkEntry(folder, '', report);
+      if (list.length) addFiles(list);
+    }
+  } finally {
+    note.hidden = true;
+  }
+  if (report.lost) toast(`${plural(report.lost, 'élément illisible ignoré', 'éléments illisibles ignorés')} (chemin trop long ?)`);
+  else if (!count) toast('Dossier vide : aucun fichier à envoyer');
 }));
 
 /* ---------- réglages et analyse ---------- */
@@ -1442,6 +1584,7 @@ async function watchScan() {
       await new Promise((r) => setTimeout(r, 800));
     }
     await Promise.all([loadTree(), loadFacets()]);
+    if (worked) answers.clear();
     if (worked && SEARCHING.includes(view) && !selected.size) await search();
     if (worked && view === 'artists' && !board.picked.size) await loadArtists();
     if (worked && view === 'home') await loadHome();
