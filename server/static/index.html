@@ -181,21 +181,44 @@
 
     <section id="view-beat" hidden>
       <h2>Boîte à rythmes</h2>
-      <div id="beat-bar">
-        <button type="button" id="beat-play" class="primary">Lecture</button>
+      <div class="beat-row">
+        <select id="beat-song" aria-label="Rythme ouvert"></select>
+        <button type="button" id="beat-new">Nouveau</button>
+        <button type="button" id="beat-copy">Dupliquer</button>
+        <button type="button" id="beat-rename">Renommer</button>
+        <button type="button" id="beat-delete">Supprimer</button>
+        <span class="grow"></span>
         <button type="button" id="beat-kit">Kit au hasard</button>
+        <button type="button" id="beat-clear">Tout vider</button>
+        <button type="button" id="beat-undo" title="Annuler (Ctrl+Z)">Annuler</button>
+        <button type="button" id="beat-redo" title="Rétablir (Ctrl+Y)">Rétablir</button>
+      </div>
+      <div class="beat-row">
+        <button type="button" id="beat-play" class="primary">Lecture</button>
+        <label>Tempo <input id="beat-tempo" type="number" min="40" max="300"></label>
+        <label>Tonalité <select id="beat-key"></select></label>
+        <label>Gamme <select id="beat-scale"></select></label>
         <label>Style <select id="beat-style"></select></label>
         <label>Swing <input id="beat-swing" type="range" min="0" max="0.6" step="0.01" value="0"></label>
-        <button type="button" id="beat-clear">Vider la grille</button>
+      </div>
+      <div class="beat-row">
+        <label>Longueur <select id="beat-size"><option value="1">1 mesure</option><option value="2">2 mesures</option><option value="4">4 mesures</option><option value="8">8 mesures</option></select></label>
+        <div id="beat-tabs" role="group" aria-label="Mesure affichée"></div>
+        <button type="button" id="beat-prev">Copier la mesure précédente</button>
+        <label class="check"><input type="checkbox" id="beat-follow" checked> Suivre la lecture</label>
+        <label class="check"><input type="checkbox" id="beat-one"> Boucler cette mesure</label>
       </div>
       <div id="beat-grid"></div>
-      <div id="beat-export">
-        <select id="beat-bars" aria-label="Longueur de la boucle"><option value="1">1 mesure</option><option value="2">2 mesures</option><option value="4" selected>4 mesures</option><option value="8">8 mesures</option></select>
+      <div class="beat-row"><select id="beat-add" aria-label="Ajouter une piste"></select></div>
+      <div id="beat-editor"></div>
+      <div class="beat-row">
+        <select id="beat-reps" aria-label="Nombre de tours exportés"><option value="1">1 tour</option><option value="2">2 tours</option><option value="4" selected>4 tours</option><option value="8">8 tours</option></select>
         <button type="button" id="beat-save">Ajouter à ma bibliothèque</button>
         <button type="button" id="beat-wav">Télécharger le WAV</button>
+        <button type="button" id="beat-mid">Télécharger le MIDI</button>
         <button type="button" id="beat-saved" class="link" hidden>Voir le fichier</button>
       </div>
-      <p class="dim">Tempo : celui de la barre du bas. Clic droit sur un son › « Mettre dans la boîte à rythmes ». <kbd>Espace</kbd> : lecture ou arrêt.</p>
+      <p class="dim">Piano roll : clic pour poser une note, glisser pour l’allonger ou la déplacer, clic sur une note pour l’effacer. <kbd>Espace</kbd> : lecture ou arrêt. <kbd>Ctrl</kbd> <kbd>Z</kbd> : annuler. Clic droit sur un son de la bibliothèque › « Mettre dans la boîte à rythmes ».</p>
     </section>
 
     <section id="view-wanted" hidden>
@@ -336,6 +359,7 @@
 <script src="/settings.js"></script>
 <script src="/admin.js"></script>
 <script src="/beat.js"></script>
+<script src="/beat-ui.js"></script>
 <script src="/tools.js"></script>
 </body>
 </html>

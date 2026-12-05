@@ -1,7 +1,37 @@
 'use strict';
-/* ---------- boîte à rythmes ---------- */
-const STEPS = 16, MAX_LANES = 12;
-const LANES = [['kick', 'Kick'], ['snare', 'Snare'], ['clap', 'Clap'], ['hat', 'Hat'], ['perc', 'Perc'], ['808', '808']];
+/* ---------- boîte à rythmes : pistes, musique, son et export ---------- */
+const BAR = 16, MAX_TRACKS = 32;
+// rôle, libellé, mode, instrument intégré, catégorie de la bibliothèque, réglages de départ.
+const ROLE_ROWS = [
+  ['kick', 'Kick', 'drum', 'kick', 'kick'],
+  ['snare', 'Snare', 'drum', 'snare', 'snare'],
+  ['clap', 'Clap', 'drum', 'clap', 'clap'],
+  ['hat', 'Hat', 'drum', 'hat', 'hat'],
+  ['openhat', 'Hat ouvert', 'drum', 'openhat', 'hat'],
+  ['perc', 'Perc', 'drum', 'perc', 'perc'],
+  ['tom', 'Tom', 'drum', 'tom', 'tom'],
+  ['cymbal', 'Cymbale', 'drum', 'cymbal', 'cymbal'],
+  ['808', '808', 'notes', 'sub808', '808', { oct: 24, mono: true }],
+  ['bass', 'Basse', 'notes', 'bass', 'bass', { oct: 36, mono: true }],
+  ['lead', 'Lead', 'notes', 'lead', 'lead', { verb: 0.12, delay: 0.2 }],
+  ['melody', 'Mélodie', 'notes', 'bell', 'melody', { delay: 0.15 }],
+  ['pluck', 'Pluck', 'notes', 'pluck', 'pluck', { delay: 0.2 }],
+  ['keys', 'Accords', 'notes', 'piano', 'keys', { oct: 48, verb: 0.1 }],
+  ['pad', 'Pad', 'notes', 'pad', 'pad', { oct: 48, verb: 0.25 }],
+  ['strings', 'Cordes', 'notes', 'strings', 'strings', { oct: 48, verb: 0.2 }],
+  ['brass', 'Cuivres', 'notes', 'brass', 'brass', { oct: 48 }],
+  ['guitar', 'Guitare', 'notes', 'guitar', 'guitar', { oct: 48 }],
+  ['vocal', 'Voix', 'drum', '', 'vocal'],
+  ['fx', 'FX', 'drum', '', 'fx'],
+  ['loop', 'Boucle', 'drum', '', '', { sync: true }],
+  ['other', 'Son', 'drum', '', ''],
+];
+const ROLE_LIST = ROLE_ROWS.map(([role]) => role);
+const ROLES = Object.fromEntries(ROLE_ROWS.map(([role, label, mode, synth, cat, extra = {}]) => [role, { label, mode, synth, cat, extra }]));
+// Catégories de la bibliothèque qui n'ont pas de piste à leur nom.
+const ROLE_OF = { chord: 'keys', arp: 'pluck', synth: 'lead', ambience: 'pad', drums: 'loop' };
+const KIT_ROLES = ['kick', 'snare', 'clap', 'hat', 'openhat', 'perc', 'tom', 'cymbal', '808'];
+
 // « x » : un coup, « . » : un silence.
 const STYLES = {
   house: ['House', 124, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: '..x...x...x...x.', perc: '...x......x..x..' }],
@@ -10,91 +40,512 @@ const STYLES = {
   dembow: ['Reggaeton', 95, { kick: 'x...x...x...x...', snare: '...x..x....x..x.', hat: 'x.x.x.x.x.x.x.x.' }],
   dnb: ['Drum and bass', 174, { kick: 'x.........x.....', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
 };
-const pattern = (text = '') => Array.from({ length: STEPS }, (_, i) => text[i] === 'x');
-const newLane = (role, label) => ({ role, label, id: null, name: '', vol: 0.8, mute: false, on: pattern() });
-const isDrum = (lane) => LANES.some(([role]) => role === lane.role);
-function applyStyle(target, key) {
-  for (const lane of target.lanes) lane.on = pattern(STYLES[key][2][lane.role]);
+const STYLE_ROLES = ['kick', 'snare', 'clap', 'hat', 'perc', '808'];
+
+const SCALES = Object.fromEntries([
+  ['min', 'Mineur', [0, 2, 3, 5, 7, 8, 10]],
+  ['maj', 'Majeur', [0, 2, 4, 5, 7, 9, 11]],
+  ['harm', 'Mineur harmonique', [0, 2, 3, 5, 7, 8, 11]],
+  ['dor', 'Dorien', [0, 2, 3, 5, 7, 9, 10]],
+  ['phr', 'Phrygien', [0, 1, 3, 5, 7, 8, 10]],
+  ['pmin', 'Pentatonique mineure', [0, 3, 5, 7, 10]],
+  ['pmaj', 'Pentatonique majeure', [0, 2, 4, 7, 9]],
+  ['blues', 'Blues', [0, 3, 5, 6, 7, 10]],
+  ['chrom', 'Toutes les notes', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+].map(([id, label, iv]) => [id, { label, iv }]));
+// Degrés de la gamme, à partir de 0.
+const PROGRESSIONS = {
+  min: [['i – VI – III – VII', [0, 5, 2, 6]], ['i – iv – VII – III', [0, 3, 6, 2]], ['i – VI – VII – i', [0, 5, 6, 0]], ['i – iv – v – i', [0, 3, 4, 0]], ['i – VII – VI – VII', [0, 6, 5, 6]]],
+  maj: [['I – V – vi – IV', [0, 4, 5, 3]], ['I – vi – IV – V', [0, 5, 3, 4]], ['vi – IV – I – V', [5, 3, 0, 4]], ['ii – V – I – I', [1, 4, 0, 0]], ['I – IV – V – IV', [0, 3, 4, 3]]],
+};
+const GROOVES = {
+  kick: ['x...x...x...x...', 'x......x..x.....', 'x.....x.x.....x.', 'x..x..x...x.....'],
+  snare: ['....x.......x...', '....x.......x..x', '....x..x....x...'],
+  clap: ['....x.......x...', '........x.......'],
+  hat: ['x.x.x.x.x.x.x.x.', 'x.x.x.x.x.x.xxxx', '..x...x...x...x.', 'xxxxxxxxxxxxxxxx'],
+  openhat: ['..x...x...x...x.', '..............x.', '......x.......x.'],
+  perc: ['...x......x..x..', '.x....x..x......', '......x....x....'],
+  tom: ['............xx.x', '..........x...x.'],
+  cymbal: ['x...............'],
+  loop: ['x...............'],
+  vocal: ['x...............', '........x.......'],
+  fx: ['............x...'],
+  other: ['x.......x.......'],
+};
+// Motifs d'une mesure : [pas, durée].
+const MOTIFS = [
+  [[0, 3], [3, 3], [6, 2], [8, 4], [12, 2], [14, 2]],
+  [[0, 2], [2, 2], [4, 4], [10, 2], [12, 4]],
+  [[0, 6], [6, 2], [8, 2], [11, 3], [14, 2]],
+  [[0, 2], [3, 1], [4, 2], [8, 2], [11, 1], [12, 4]],
+  [[2, 2], [4, 2], [6, 4], [10, 2], [12, 4]],
+];
+
+let store = null, beat = null;
+const beatPast = [], beatFuture = [];
+const uid = () => Math.random().toString(36).slice(2, 10);
+const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
+const clampNote = (n) => clamp(Math.round(n), 0, 127);
+const totalSteps = (song = beat) => song.bars * BAR;
+const beatBpm = () => clamp(Number(bpmInput.value) || 130, 40, 300);
+const stepLength = () => 60 / beatBpm() / 4;
+const swingOf = (step, length) => (step % 2 ? beat.swing * length * 0.5 : 0);
+
+/* ---------- gamme et accords ---------- */
+const keyIndex = (song = beat) => Math.max(0, NOTES.indexOf(song.key));
+const intervals = (song = beat) => SCALES[song.scale].iv;
+const inScale = (n, song = beat) => intervals(song).includes((((n - keyIndex(song)) % 12) + 12) % 12);
+const noteName = (n) => `${NOTES[n % 12]}${Math.floor(n / 12) - 1}`;
+const rootAt = (oct, song = beat) => oct + keyIndex(song);
+// Gamme à sept notes sur laquelle se construisent accords et mélodies.
+const chordScale = (song = beat) => (intervals(song).length === 7 ? intervals(song) : SCALES[['maj', 'pmaj'].includes(song.scale) ? 'maj' : 'min'].iv);
+const degreeNote = (degree, base, iv) => base + 12 * Math.floor(degree / iv.length) + iv[((degree % iv.length) + iv.length) % iv.length];
+function nearestDegree(note, base, iv) {
+  let best = 0, gap = Infinity;
+  for (let d = -35; d <= 56; d++) {
+    const g = Math.abs(degreeNote(d, base, iv) - note);
+    if (g < gap) [best, gap] = [d, g];
+  }
+  return best;
 }
-function freshBeat() {
-  const fresh = { swing: 0, style: 'house', lanes: LANES.map(([role, label]) => newLane(role, label)) };
-  applyStyle(fresh, 'house');
-  return fresh;
+const progressions = (song = beat) => PROGRESSIONS[chordScale(song)[2] === 3 ? 'min' : 'maj'];
+const chordSpan = () => Math.min(BAR, totalSteps() / 4);
+const chordDegree = (step) => progressions()[beat.prog % progressions().length][1][Math.floor(step / chordSpan()) % 4];
+// La tonique la plus proche de la hauteur naturelle du son de la piste.
+function tonicNear(t) {
+  if (!t.id) return rootAt(t.oct);
+  const pc = keyIndex();
+  return clampNote(pc + 12 * Math.round((t.root - pc) / 12));
+}
+// Changer de tonalité transpose ; changer de gamme garde le degré de chaque note.
+function retarget(key, scale) {
+  const from = beat.scale, base = rootAt(60);
+  let shift = NOTES.indexOf(key) - keyIndex();
+  if (shift > 6) shift -= 12;
+  if (shift < -5) shift += 12;
+  const a = SCALES[from].iv, b = SCALES[scale].iv;
+  for (const t of beat.tracks) {
+    for (const n of t.notes) {
+      let note = n.n;
+      if (from !== scale && from !== 'chrom' && scale !== 'chrom') {
+        if (a.length === b.length) {
+          const d = nearestDegree(note, base, a);
+          note += degreeNote(d, base, b) - degreeNote(d, base, a);
+        } else note = degreeNote(nearestDegree(note, base, b), base, b);
+      }
+      n.n = clampNote(note + shift);
+    }
+  }
+  beat.key = key;
+  beat.scale = scale;
 }
 
-let beat = null;
-try { beat = JSON.parse(localStorage.getItem('lb-beat')); } catch { /* illisible : rythme neuf */ }
-if (!beat?.lanes?.length) beat = freshBeat();
-const saveBeat = () => localStorage.setItem('lb-beat', JSON.stringify(beat));
+/* ---------- pistes et rythmes ---------- */
+function newTrack(role, label, bars = 1) {
+  const r = ROLES[role];
+  return {
+    uid: uid(), role, label: label || r.label, mode: r.mode, synth: r.synth, id: null, name: '', loopBpm: 0, root: 60, oct: 60,
+    vol: 0.8, pan: 0, tune: 0, attack: 0, release: 0.08, verb: 0, delay: 0, mono: r.mode === 'drum', sync: false, mute: false, solo: false,
+    ...r.extra, steps: Array(bars * BAR).fill(0), notes: [],
+  };
+}
+function uniqueLabel(base) {
+  let label = base;
+  for (let i = 2; beat.tracks.some((t) => t.label === label); i++) label = `${base} ${i}`;
+  return label;
+}
+// Une suite de coups devient des notes tenues jusqu'au coup suivant.
+const held = (steps, note) => steps.flatMap((v, s) => {
+  if (!v) return [];
+  let end = s + 1;
+  while (end < steps.length && !steps[end]) end++;
+  return [{ s, l: end - s, n: note, v }];
+});
+function applyStyle(song, key) {
+  const lines = STYLES[key][2];
+  for (const t of song.tracks) {
+    if (!STYLE_ROLES.includes(t.role)) continue;
+    const steps = Array.from({ length: totalSteps(song) }, (_, i) => {
+      if (lines[t.role]?.[i % BAR] !== 'x') return 0;
+      return t.role !== 'hat' ? 1 : i % 4 === 0 ? 0.9 : i % 2 ? 0.6 : 0.75;
+    });
+    if (t.mode === 'drum') t.steps = steps;
+    else {
+      const pc = keyIndex(song);
+      t.notes = held(steps, t.id ? clampNote(pc + 12 * Math.round((t.root - pc) / 12)) : rootAt(t.oct, song));
+    }
+  }
+}
+function freshSong(name = 'Mon rythme') {
+  const key = NOTES.includes(PREFS.projectKey) ? PREFS.projectKey : 'A';
+  const song = {
+    name, bars: 1, style: 'house', swing: 0, bpm: beatBpm(), key, scale: PREFS.projectMode === 'maj' ? 'maj' : 'min', prog: 0,
+    tracks: ['kick', 'snare', 'clap', 'hat', 'perc', '808', 'lead'].map((role) => newTrack(role)),
+  };
+  applyStyle(song, 'house');
+  return song;
+}
+// Rythme de l'ancienne version : une mesure, des pistes à coups seuls.
+function fromOld(old) {
+  if (!old?.lanes?.length) return null;
+  const song = freshSong();
+  song.swing = old.swing || 0;
+  song.style = STYLES[old.style] ? old.style : 'house';
+  song.tracks = old.lanes.map((lane) => {
+    const t = newTrack(ROLES[lane.role] ? lane.role : 'other', lane.label);
+    Object.assign(t, { id: lane.id, name: lane.name, vol: lane.vol, mute: lane.mute });
+    const steps = lane.on.map((on) => (on ? 1 : 0));
+    if (t.mode === 'drum') t.steps = steps;
+    else {
+      t.root = t.oct;
+      t.notes = held(steps, lane.id ? t.root : rootAt(t.oct, song));
+      // La hauteur réelle du son sera mesurée à son premier chargement.
+      t.findRoot = Boolean(lane.id);
+    }
+    return t;
+  });
+  return song;
+}
+function saveBeat() {
+  if (!store) return;
+  beat.bpm = beatBpm();
+  store.songs[store.current] = beat;
+  try {
+    localStorage.setItem(`lb-beats:${store.owner}`, JSON.stringify({ current: store.current, songs: store.songs }));
+  } catch {
+    toast('Rythme non enregistré : le stockage de l’application est plein');
+  }
+}
+// Les rythmes sont rangés par compte.
+function openStore() {
+  if (store?.owner === me.username) return;
+  stopBeat();
+  const owner = me.username;
+  const read = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+  const saved = read(`lb-beats:${owner}`);
+  const old = saved ? null : fromOld(read('lb-beat'));
+  const songs = saved?.songs?.length ? saved.songs : [old || freshSong()];
+  store = { owner, current: clamp(saved?.current || 0, 0, songs.length - 1), songs };
+  beat = songs[store.current];
+  beatPast.length = beatFuture.length = 0;
+  saveBeat();
+  if (old) localStorage.removeItem('lb-beat');
+}
+function openSong(index) {
+  store.current = index;
+  beat = store.songs[index];
+  beatPast.length = beatFuture.length = 0;
+  setTempo(beat.bpm);
+  saveBeat();
+  if (beatOn) readyHits();
+  renderBeat();
+}
+function beatMark() {
+  beatPast.push(JSON.stringify(beat));
+  if (beatPast.length > 100) beatPast.shift();
+  beatFuture.length = 0;
+}
+function beatUndo(from = beatPast, to = beatFuture) {
+  if (!from.length) return;
+  to.push(JSON.stringify(beat));
+  beat = store.songs[store.current] = JSON.parse(from.pop());
+  saveBeat();
+  if (beatOn) readyHits();
+  renderBeat();
+}
+const beatRedo = () => beatUndo(beatFuture, beatPast);
+// Allonger répète ce qui existe ; raccourcir coupe.
+function resizeSong(bars) {
+  const old = totalSteps(), total = bars * BAR;
+  for (const t of beat.tracks) {
+    t.steps = Array.from({ length: total }, (_, i) => t.steps[i % old] || 0);
+    const notes = [];
+    for (let at = 0; at < total; at += old) {
+      for (const n of t.notes) if (at + n.s < total) notes.push({ ...n, s: at + n.s, l: Math.min(n.l, total - at - n.s) });
+    }
+    t.notes = notes;
+  }
+  beat.bars = bars;
+}
+function copyBar(bar) {
+  const start = bar * BAR;
+  for (const t of beat.tracks) {
+    for (let i = 0; i < BAR; i++) t.steps[start + i] = t.steps[start - BAR + i];
+    const copies = t.notes.filter((n) => n.s >= start - BAR && n.s < start).map((n) => ({ ...n, s: n.s + BAR, l: Math.min(n.l, totalSteps() - n.s - BAR) }));
+    t.notes = t.notes.filter((n) => n.s < start || n.s >= start + BAR);
+    for (const n of t.notes) if (n.s < start) n.l = Math.min(n.l, start - n.s);
+    t.notes.push(...copies);
+    settle(t, copies);
+  }
+}
+// Deux notes ne se chevauchent pas sur la même hauteur ; en « un son à la fois », sur aucune.
+function settle(t, kept) {
+  t.notes = t.notes.filter((o) => {
+    if (kept.includes(o)) return true;
+    for (const k of kept) {
+      if (!(t.mono || o.n === k.n) || o.s >= k.s + k.l || o.s + o.l <= k.s) continue;
+      if (o.s >= k.s) return false;
+      o.l = k.s - o.s;
+    }
+    return true;
+  });
+}
+function setMono(t, mono) {
+  t.mono = mono;
+  if (!mono) return;
+  const kept = [];
+  for (const n of [...t.notes].sort((a, b) => a.s - b.s || a.n - b.n)) {
+    const last = kept[kept.length - 1];
+    if (last?.s === n.s) continue;
+    if (last) last.l = Math.min(last.l, n.s - last.s);
+    kept.push(n);
+  }
+  t.notes = kept;
+}
+function setMode(t, mode) {
+  if (t.mode === mode) return;
+  t.mode = mode;
+  if (mode === 'notes') {
+    t.synth = INSTRUMENTS.some(([id]) => id === t.synth && id !== 'kit' && id !== 'drums') ? t.synth : t.synth && 'synth';
+    t.notes = held(t.steps, tonicNear(t));
+    t.steps = t.steps.map(() => 0);
+  } else {
+    t.synth = ROLES[t.role].mode === 'drum' ? ROLES[t.role].synth : 'perc';
+    for (const n of t.notes) t.steps[n.s] = Math.max(t.steps[n.s], n.v);
+    t.notes = [];
+    t.mono = true;
+  }
+}
+function shiftTrack(t, by) {
+  const total = totalSteps();
+  t.steps = t.steps.map((_, i) => t.steps[(i - by + total) % total]);
+  for (const n of t.notes) {
+    n.s = (n.s + by + total) % total;
+    n.l = Math.min(n.l, total - n.s);
+  }
+  settle(t, t.notes.filter((n) => n.s === 0));
+}
+
+/* ---------- idées : des parties calées sur la grille, la gamme et la progression ---------- */
+const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
+function compose(t) {
+  const total = totalSteps();
+  if (t.mode === 'drum') {
+    const line = pickOne(GROOVES[t.role] || GROOVES.other), once = t.role === 'loop' || t.role === 'cymbal';
+    t.steps = Array.from({ length: total }, (_, i) => {
+      if (line[i % BAR] !== 'x' || (once && i >= BAR)) return 0;
+      return i % 4 === 0 ? 0.9 : i % 2 === 0 ? 0.75 : 0.55;
+    });
+    // Un coup de relance à la fin de la phrase.
+    if (beat.bars > 1 && ['snare', 'hat', 'perc', 'kick'].includes(t.role)) t.steps[total - 2] ||= 0.55;
+    return;
+  }
+  const span = chordSpan(), cs = chordScale(), base = rootAt(t.oct), notes = [];
+  const add = (s, l, n, v) => notes.push({ s, l: clamp(l, 1, total - s), n: clampNote(n), v });
+  const fold = (n) => base + ((((n - base) % 12) + 12) % 12);
+  const chord = (step) => [0, 2, 4].map((o) => degreeNote(chordDegree(step) + o, base, cs));
+  const snap = (n) => (inScale(n) ? n : degreeNote(nearestDegree(n, base, intervals()), base, intervals()));
+  if (['pad', 'strings', 'brass', 'keys', 'guitar'].includes(t.role) && !t.mono) {
+    const rhythm = t.role === 'keys' ? pickOne([[0], [0, 6], [0, 3, 6, 10]]) : t.role === 'brass' ? pickOne([[0, 6], [0, 3, 10]])
+      : t.role === 'guitar' ? [0, 4, 6, 10] : [0];
+    for (let at = 0; at < total; at += span) {
+      const hits = rhythm.filter((s) => s < span);
+      hits.forEach((s, i) => {
+        const room = (hits[i + 1] ?? span) - s;
+        for (const n of chord(at)) add(at + s, t.role === 'brass' ? Math.min(2, room) : room, fold(n), s ? 0.65 : 0.8);
+      });
+    }
+  } else if (t.role === '808' || t.role === 'bass') {
+    // La basse tombe avec le kick et joue la fondamentale de l'accord en cours.
+    const kick = beat.tracks.find((k) => k.role === 'kick' && k.mode === 'drum' && k.steps.some(Boolean));
+    const onsets = Array.from({ length: total }, (_, i) => i).filter((i) => i % span === 0 || (kick ? kick.steps[i] : [6, 10].includes(i % BAR)));
+    onsets.forEach((s, i) => {
+      const room = Math.min((onsets[i + 1] ?? total) - s, span - (s % span));
+      const jump = t.role === 'bass' && s % BAR >= 12 ? 12 : 0;
+      add(s, t.role === 'bass' ? Math.min(room, 3) : room, fold(degreeNote(chordDegree(s), base, cs)) + jump, 0.9);
+    });
+  } else if (t.role === 'pluck') {
+    const shape = pickOne([[0, 2, 4, 7, 4, 2], [0, 4, 2, 7], [7, 4, 2, 0], [0, 2, 4, 2]]);
+    for (let s = 0, i = 0; s < total; s += 2, i++) add(s, 2, snap(degreeNote(chordDegree(s) + shape[i % shape.length], base, cs)), s % 4 ? 0.6 : 0.85);
+  } else {
+    // Notes de l'accord sur les temps, notes voisines entre deux ; le motif suit la progression.
+    let last = pickOne([0, 2, 4]);
+    const line = pickOne(MOTIFS).map(([s, l]) => {
+      last = s % 4 ? last + pickOne([-1, 1]) : pickOne([0, 2, 4, 7].filter((o) => Math.abs(o - last) <= 4)) ?? 0;
+      return [s, l, last];
+    });
+    for (let bar = 0; bar < beat.bars; bar++) {
+      line.forEach(([s, l, offset], i) => {
+        const at = bar * BAR + s;
+        // La dernière mesure répond au motif en revenant sur la fondamentale.
+        const answer = beat.bars > 1 && bar === beat.bars - 1 && i >= line.length - 2 ? line.length - 1 - i : offset;
+        add(at, l, snap(degreeNote(chordDegree(at) + answer, base, cs)), s % 4 ? 0.7 : 0.9);
+      });
+    }
+  }
+  t.notes = notes;
+  if (t.mono) setMono(t, true);
+}
 
 /* ---------- son ---------- */
-let beatCtx = null, beatMaster = null, beatTimer = 0, beatOn = false, beatStep = 0, beatNext = 0;
-const loading = new Map(), hits = new Map(), voices = new Map(), upcoming = [];
+let beatOn = false, beatTimer = 0, beatRun = 0, beatStep = 0, beatNext = 0, beatLoopBar = null, beatGraph = null, beatMonitor = null;
+const hits = new Map(), upcoming = [];
+// Linéaire jusqu'à 0,7 puis arrondi : un mélange chargé ne claque pas.
+const SOFT = Float32Array.from({ length: 2049 }, (_, i) => {
+  const x = (i - 1024) / 512, a = Math.abs(x);
+  return Math.sign(x) * (a < 0.7 ? a : 0.7 + 0.3 * Math.tanh((a - 0.7) / 0.3));
+});
 
-function beatAudio() {
-  if (!beatCtx) {
-    beatCtx = new AudioContext();
-    beatMaster = beatCtx.createGain();
-    beatMaster.connect(beatCtx.destination);
+const BOOST = { bass: 1, pluck: 1.3, piano: 1.4, sub808: 1.5 };
+const loadHit = (id) => loadSample(id).then((buffer) => (hits.set(id, buffer), buffer));
+// Nouveau son : les notes gardent leur nom, ramenées à l'octave où ce son est naturel.
+function retune(t, root) {
+  t.root = root;
+  if (t.notes.length) {
+    const shift = 12 * Math.round((root - t.notes.reduce((sum, n) => sum + n.n, 0) / t.notes.length) / 12);
+    for (const n of t.notes) n.n = clampNote(n.n + shift);
   }
-  beatCtx.resume();
-  beatMaster.gain.value = audio.volume * 0.8;
-  return beatCtx;
-}
-function loadHit(id) {
-  if (!loading.has(id)) {
-    loading.set(id, fetch(`/api/samples/${id}/audio?preview=1`)
-      .then((r) => { if (!r.ok) throw new Error('Son introuvable'); return r.arrayBuffer(); })
-      .then((data) => beatAudio().decodeAudioData(data))
-      .then((buffer) => { hits.set(id, buffer); return buffer; })
-      .catch((e) => { loading.delete(id); throw e; }));
-  }
-  return loading.get(id);
+  t.oct = 12 * Math.floor((root - keyIndex()) / 12);
 }
 async function readyHits() {
   const failed = [];
-  await Promise.all(beat.lanes.filter((l) => l.id).map((l) => loadHit(l.id).catch(() => failed.push(l.name))));
+  await Promise.all(beat.tracks.filter((t) => t.id).map((t) => loadHit(t.id).then((buffer) => {
+    if (!t.findRoot) return;
+    delete t.findRoot;
+    const root = rootOf({}, buffer);
+    for (const n of t.notes) n.n = clampNote(n.n + root - t.root);
+    t.root = root;
+    t.oct = 12 * Math.floor((root - keyIndex()) / 12);
+    saveBeat();
+  }).catch(() => failed.push(t.name))));
   if (failed.length) toast(`Impossible de lire : ${failed.join(', ')}`);
 }
+function buildGraph(c) {
+  const gain = (value = 1) => { const g = c.createGain(); g.gain.value = value; return g; };
+  const out = gain(), half = gain(0.5), clip = c.createWaveShaper();
+  clip.curve = SOFT;
+  out.connect(half).connect(clip).connect(c.destination);
+  const room = c.createBuffer(2, Math.round(c.sampleRate * 1.6), c.sampleRate);
+  for (let side = 0; side < 2; side++) {
+    const d = room.getChannelData(side);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+  }
+  const verb = c.createConvolver();
+  verb.buffer = room;
+  verb.connect(out);
+  const echoIn = gain(), echo = c.createDelay(2), tone = c.createBiquadFilter(), back = gain(0.38);
+  tone.type = 'lowpass';
+  tone.frequency.value = 3800;
+  echoIn.connect(echo).connect(tone).connect(out);
+  tone.connect(back).connect(echo);
+  return { c, out, clip, verb, echoIn, echo, strips: new Map(), voices: new Map(), sources: new Set() };
+}
+const audible = (t) => !t.mute && (t.solo || !beat.tracks.some((o) => o.solo));
+// Tranche de console d'une piste : volume, panoramique, départs vers la réverbération et l'écho.
+function strip(g, t, force) {
+  let s = g.strips.get(t.uid);
+  if (!s) {
+    s = { input: g.c.createGain(), pan: g.c.createStereoPanner(), verb: g.c.createGain(), echo: g.c.createGain(), room: g.c.createGain() };
+    // En stéréo dès l'entrée : au centre, un son mono garde son niveau.
+    s.input.channelCount = 2;
+    s.input.channelCountMode = 'explicit';
+    s.input.connect(s.pan).connect(g.out);
+    s.pan.connect(s.verb).connect(g.verb);
+    s.pan.connect(s.echo).connect(g.echoIn);
+    s.room.connect(g.verb);
+    g.strips.set(t.uid, s);
+  }
+  // Les synthés sont plus discrets que des sons de bibliothèque : remontés selon leur niveau.
+  const boost = t.mode === 'notes' && !t.id ? BOOST[t.synth] || 1.8 : 1;
+  s.input.gain.value = s.room.gain.value = force || audible(t) ? t.vol * boost : 0;
+  s.pan.pan.value = t.pan;
+  s.verb.gain.value = t.verb;
+  s.echo.gain.value = t.delay;
+  return s;
+}
+function mix(g, volume) {
+  g.out.gain.value = volume;
+  g.echo.delayTime.value = Math.min(2, stepLength() * 3);
+  for (const t of beat.tracks) if (g.strips.has(t.uid)) strip(g, t);
+}
 function fade(voice, time) {
-  voice.gain.gain.setTargetAtTime(0, time, 0.004);
+  voice.gate.gain.setTargetAtTime(0, time, 0.004);
   voice.source.stop(time + 0.03);
 }
-// Un seul son par piste à la fois : la queue d'un 808 s'arrête quand le suivant part.
-function strike(ctx, out, lane, time, playing) {
-  const buffer = hits.get(lane.id);
-  if (!buffer) return;
-  const source = ctx.createBufferSource(), gain = ctx.createGain();
+function playHit(g, t, input, buffer, note, velocity, time, length) {
+  const source = g.c.createBufferSource(), env = g.c.createGain(), gate = g.c.createGain();
   source.buffer = buffer;
-  gain.gain.setValueAtTime(lane.vol, time);
-  source.connect(gain).connect(out);
-  if (playing.has(lane)) fade(playing.get(lane), time);
-  playing.set(lane, { source, gain });
+  const semitones = t.tune + (t.mode === 'notes' ? note - t.root : 0);
+  source.playbackRate.value = 2 ** (semitones / 12) * (t.sync && t.loopBpm ? beatBpm() / t.loopBpm : 1);
+  env.gain.setValueAtTime(t.attack ? 0 : velocity, time);
+  if (t.attack) env.gain.linearRampToValueAtTime(velocity, time + t.attack);
+  source.connect(env).connect(gate).connect(input);
+  if (t.mono) {
+    const old = g.voices.get(t.uid);
+    if (old) fade(old, time);
+    g.voices.set(t.uid, { source, gate });
+  }
+  g.sources.add(source);
+  source.onended = () => g.sources.delete(source);
   source.start(time);
-}
-const beatBpm = () => Math.min(300, Math.max(40, Number(bpmInput.value) || 130));
-const stepLength = () => 60 / beatBpm() / 4;
-const swing = (step, length) => (step % 2 ? beat.swing * length * 0.5 : 0);
-
-function schedule() {
-  if (!me) return stopBeat();
-  // Après une mise en veille, repartir de maintenant plutôt que de rattraper les pas manqués.
-  if (beatNext < beatCtx.currentTime - 0.2) beatNext = beatCtx.currentTime;
-  beatMaster.gain.value = audio.volume * 0.8;
-  while (beatNext < beatCtx.currentTime + 0.2) {
-    const length = stepLength(), time = beatNext + swing(beatStep, length);
-    for (const lane of beat.lanes) if (lane.on[beatStep] && !lane.mute) strike(beatCtx, beatMaster, lane, time, voices);
-    upcoming.push([time, beatStep]);
-    beatNext += length;
-    beatStep = (beatStep + 1) % STEPS;
+  if (length != null) {
+    const end = time + Math.max(length, t.attack);
+    gate.gain.setTargetAtTime(0, end, Math.max(0.004, t.release / 4));
+    source.stop(end + t.release * 1.5 + 0.03);
   }
 }
-function markStep(step) {
-  $$('#beat-grid .cell').forEach((c) => c.classList.toggle('now', Number(c.dataset.step) === step));
+function sound(g, t, note, velocity, time, length, force) {
+  if (t.id) {
+    const buffer = hits.get(t.id);
+    if (buffer) playHit(g, t, strip(g, t, force).input, buffer, note, velocity, time, length);
+    return;
+  }
+  if (!t.synth) return;
+  const s = strip(g, t, force), bus = { dry: s.input, wet: s.room }, key = clampNote(note + t.tune), keep = ctx;
+  ctx = g.c; // les instruments de midi.js jouent dans leur contexte global « ctx »
+  try {
+    if (t.mode === 'drum') playDrum(t.synth, key, velocity, time, bus);
+    else if (t.synth === 'sub808') play808(key, velocity, time, length, bus);
+    else if (RENDER[t.synth]) {
+      const { buffer, tune } = renderNote(t.synth, key);
+      playBuffer(buffer, tune, LEVEL[t.synth] * velocity, time, length, bus, 0.28);
+    } else playSynth(t.synth, key, velocity, time, length, bus);
+  } finally {
+    ctx = keep;
+  }
+}
+// time : instant du pas, swing compris.
+function playStep(g, step, time, length) {
+  for (const t of beat.tracks) {
+    if (!audible(t)) continue;
+    if (t.mode === 'drum') {
+      if (t.steps[step]) sound(g, t, 45, t.steps[step], time, null);
+    } else {
+      for (const n of t.notes) if (n.s === step) sound(g, t, n.n, n.v, time, n.l * length + swingOf(step + n.l, length) - swingOf(step, length));
+    }
+  }
+}
+function schedule() {
+  if (!me || me.username !== store.owner) return stopBeat();
+  const now = beatGraph.c.currentTime;
+  // Après une mise en veille, repartir de maintenant plutôt que de rattraper les pas manqués.
+  if (beatNext < now - 0.2) beatNext = now;
+  mix(beatGraph, audio.volume * 0.8);
+  while (beatNext < now + 0.2) {
+    const from = beatLoopBar == null ? 0 : beatLoopBar * BAR, to = beatLoopBar == null ? totalSteps() : from + BAR;
+    if (beatStep < from || beatStep >= to) beatStep = from;
+    const length = stepLength(), time = beatNext + swingOf(beatStep, length);
+    playStep(beatGraph, beatStep, time, length);
+    upcoming.push([time, beatStep]);
+    beatNext += length;
+    beatStep++;
+  }
 }
 function followBeat() {
-  if (!beatOn) return;
-  while (upcoming.length && upcoming[0][0] <= beatCtx.currentTime) markStep(upcoming.shift()[1]);
+  if (!beatOn || !beatGraph) return;
+  let step = null;
+  while (upcoming.length && upcoming[0][0] <= beatGraph.c.currentTime) step = upcoming.shift()[1];
+  if (step != null) markStep(step);
   requestAnimationFrame(followBeat);
 }
 function showTransport() {
@@ -102,17 +553,20 @@ function showTransport() {
   $('#nav [data-view=beat]').classList.toggle('sounding', beatOn);
 }
 async function startBeat() {
-  if (!beat.lanes.some((l) => l.id)) await randomKit();
-  if (beatOn || !beat.lanes.some((l) => l.id)) return;
+  openStore();
+  if (beatOn) return;
+  const run = ++beatRun;
   deck.pause();
-  beatAudio();
+  audioContext().resume();
   beatOn = true;
   showTransport();
+  if (!beat.tracks.some((t) => t.id)) await randomKit(true).catch(() => {});
   await readyHits();
-  if (!beatOn) return;
-  clearInterval(beatTimer);
+  if (!beatOn || run !== beatRun) return;
+  beatGraph = buildGraph(audioContext());
   beatStep = 0;
-  beatNext = beatCtx.currentTime + 0.05;
+  beatNext = beatGraph.c.currentTime + 0.06;
+  clearInterval(beatTimer);
   beatTimer = setInterval(schedule, 25);
   schedule();
   followBeat();
@@ -121,8 +575,15 @@ function stopBeat() {
   if (!beatOn) return;
   beatOn = false;
   clearInterval(beatTimer);
-  for (const voice of voices.values()) voice.source.stop();
-  voices.clear();
+  const g = beatGraph;
+  beatGraph = null;
+  if (g) {
+    g.out.gain.setTargetAtTime(0, g.c.currentTime, 0.008);
+    setTimeout(() => {
+      for (const source of g.sources) source.stop();
+      g.clip.disconnect();
+    }, 60);
+  }
   upcoming.length = 0;
   markStep(-1);
   showTransport();
@@ -135,82 +596,88 @@ window.LS_hidden = () => { stopBeat(); onHidden?.(); };
 const scorePlayed = scoreDeck.onplay;
 scoreDeck.onplay = () => { stopBeat(); scorePlayed?.(); };
 
-/* ---------- sons des pistes ---------- */
-function assign(lane, s) {
-  lane.id = s.id;
-  lane.name = s.name;
-  saveBeat();
-  renderBeat();
-  return loadHit(s.id).catch(() => toast(`Impossible de lire « ${s.name} »`));
+function monitorGraph() {
+  const c = audioContext();
+  c.resume();
+  beatMonitor ||= buildGraph(c);
+  mix(beatMonitor, audio.volume * 0.8);
+  return beatMonitor;
 }
-async function pickHit(role) {
-  const query = new URLSearchParams({
-    family: 'audio', category: role, sort: 'random', seed: 1 + Math.floor(Math.random() * 99999),
-    limit: 1, dur_max: role === '808' ? 8 : 3,
-  });
-  return (await api(`/api/samples?${query}`)).items[0];
+async function audition(t, note, velocity = 0.85) {
+  const g = monitorGraph();
+  if (t.id) await loadHit(t.id);
+  sound(g, t, note ?? (t.mode === 'drum' ? 45 : tonicNear(t)), velocity, g.c.currentTime + 0.01, t.mode === 'notes' ? 0.35 : null, true);
 }
-async function randomKit() {
-  const found = await Promise.all(beat.lanes.map((l) => (isDrum(l) ? pickHit(l.role) : null)));
-  found.forEach((s, i) => s && assign(beat.lanes[i], s));
-  const count = found.filter(Boolean).length;
-  toast(count ? `Kit prêt : ${plural(count, 'son')}` : 'Aucun kick, snare ou hat trouvé dans la bibliothèque');
-}
-async function reroll(lane) {
-  const s = await pickHit(lane.role);
-  if (!s) return toast(`Aucun son « ${lane.label} » dans la bibliothèque`);
-  await assign(lane, s);
-  if (!beatOn) audition(lane);
-}
-async function audition(lane) {
-  const ctx = beatAudio();
-  await loadHit(lane.id);
-  strike(ctx, beatMaster, lane, ctx.currentTime, voices);
-}
-function sendToBeat(s) {
-  let lane = beat.lanes.find((l) => l.role === s.category);
-  if (!lane) {
-    if (beat.lanes.length >= MAX_LANES) return toast('La boîte à rythmes est pleine : retire une piste');
-    beat.lanes.push(lane = newLane(`libre-${Date.now()}`, 'Son'));
-  }
-  assign(lane, s);
-  toast(`« ${s.name} » est dans la boîte à rythmes, piste ${lane.label}`);
+let previewed = null;
+async function previewSample(s) {
+  const g = monitorGraph(), buffer = await loadHit(s.id);
+  previewed?.stop();
+  previewed = g.c.createBufferSource();
+  previewed.buffer = buffer;
+  previewed.connect(g.out);
+  previewed.start();
 }
 
-/* ---------- grille ---------- */
-let painting = null;
-document.addEventListener('pointerup', () => (painting = null));
-function stepCell(lane, i) {
-  const cell = h('button', { type: 'button', className: 'cell', 'data-step': i, 'aria-label': `${lane.label}, pas ${i + 1}`, 'aria-pressed': String(lane.on[i]) });
-  const set = (on) => { lane.on[i] = on; cell.setAttribute('aria-pressed', on); saveBeat(); };
-  cell.onpointerdown = (e) => {
-    if (e.button) return;
-    if (cell.hasPointerCapture(e.pointerId)) cell.releasePointerCapture(e.pointerId);
-    painting = !lane.on[i];
-    set(painting);
-  };
-  cell.onpointerenter = (e) => { if (painting !== null && e.buttons) set(painting); };
-  // Activation au clavier uniquement : la souris passe par pointerdown.
-  cell.onclick = (e) => { if (!e.detail) set(!lane.on[i]); };
-  return cell;
+/* ---------- sons des pistes ---------- */
+async function assign(t, s, record = true) {
+  if (record) beatMark();
+  Object.assign(t, { id: s.id, name: s.name, loopBpm: s.bpm || 0, sync: t.mode === 'drum' && s.kind === 'loop' && Boolean(s.bpm) });
+  delete t.findRoot;
+  saveBeat();
+  renderBeat();
+  try {
+    const buffer = await loadHit(s.id);
+    if (t.id !== s.id || t.mode !== 'notes') return;
+    retune(t, rootOf(s, buffer));
+    saveBeat();
+    renderBeat();
+  } catch {
+    toast(`Impossible de lire « ${s.name} »`);
+  }
 }
-function laneRow(lane) {
-  const tool = (label, title, run, className = '') => h('button', { type: 'button', title, 'aria-label': `${title} (${lane.label})`, className, onclick: guard(run) }, label);
-  return h('div', { className: lane.mute ? 'lane muted' : 'lane' },
-    h('b', {}, lane.label),
-    tool(lane.name || 'Aucun son', lane.id ? 'Écouter' : 'Choisir un son', () => (lane.id ? audition(lane) : isDrum(lane) && reroll(lane)), 'hit'),
-    isDrum(lane) ? tool('⚄', 'Autre son au hasard', () => reroll(lane))
-      : tool('×', 'Retirer la piste', () => { beat.lanes.splice(beat.lanes.indexOf(lane), 1); saveBeat(); renderBeat(); }),
-    tool('M', 'Couper la piste', () => { lane.mute = !lane.mute; saveBeat(); renderBeat(); }, lane.mute ? 'on' : ''),
-    h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: lane.vol, 'aria-label': `Volume (${lane.label})`, oninput: (e) => { lane.vol = Number(e.target.value); e.target.style.setProperty('--fill', `${lane.vol * 100}%`); saveBeat(); }, style: `--fill:${lane.vol * 100}%` }),
-    h('div', { className: 'cells' }, lane.on.map((_, i) => stepCell(lane, i))));
+async function pickHit(t) {
+  const { cat } = ROLES[t.role], loops = t.role === 'loop';
+  if (!cat && !loops) return null;
+  const query = new URLSearchParams({ family: 'audio', sort: 'random', seed: 1 + Math.floor(Math.random() * 99999), limit: 12 });
+  if (loops) query.set('kind', 'loop');
+  else {
+    query.set('category', cat);
+    query.set('dur_max', t.mode === 'notes' || t.role === 'vocal' || t.role === 'fx' ? 8 : 3);
+  }
+  const { items } = await api(`/api/samples?${query}`);
+  if (loops) return items[0];
+  const shots = items.filter((s) => s.kind !== 'loop');
+  const open = (s) => /open/i.test(s.name);
+  return (t.role === 'openhat' ? shots.find(open) : t.role === 'hat' ? shots.find((s) => !open(s)) : null) || shots[0] || items[0];
 }
-function renderBeat() {
-  $('#beat-grid').replaceChildren(...beat.lanes.map(laneRow));
-  $('#beat-style').value = beat.style;
-  $('#beat-swing').value = beat.swing;
-  $('#beat-swing').style.setProperty('--fill', `${(beat.swing / 0.6) * 100}%`);
-  showTransport();
+async function randomKit(onlyEmpty = false) {
+  const wanted = beat.tracks.filter((t) => KIT_ROLES.includes(t.role) && !(onlyEmpty && t.id));
+  const found = await Promise.all(wanted.map(pickHit));
+  const count = found.filter(Boolean).length;
+  if (count) {
+    beatMark();
+    await Promise.all(found.map((s, i) => s && assign(wanted[i], s, false)));
+  }
+  toast(count ? `Kit prêt : ${plural(count, 'son')}` : 'Aucun son de batterie dans la bibliothèque : les instruments intégrés jouent');
+}
+async function reroll(t) {
+  const s = await pickHit(t);
+  if (!s) return toast(`Aucun son « ${ROLES[t.role].label} » dans la bibliothèque`);
+  await assign(t, s);
+  if (!beatOn) await audition(t);
+}
+function sendToBeat(s) {
+  openStore();
+  const role = s.kind === 'loop' ? 'loop' : ROLES[s.category] ? s.category : ROLE_OF[s.category] || 'other';
+  let t = role === 'loop' || role === 'other' ? null : beat.tracks.find((x) => x.role === role);
+  if (!t && beat.tracks.length >= MAX_TRACKS) return toast('La boîte à rythmes est pleine : retire une piste');
+  beatMark();
+  if (!t) {
+    beat.tracks.push(t = newTrack(role, uniqueLabel(ROLES[role].label), beat.bars));
+    if (role === 'loop') t.steps[0] = 0.85;
+  }
+  guard(() => assign(t, s, false))();
+  toast(`« ${s.name} » est dans la boîte à rythmes, piste ${t.label}`);
 }
 
 /* ---------- export ---------- */
@@ -229,49 +696,98 @@ function wavBlob(channels, rate) {
   for (let i = 0; i < frames; i++) for (const channel of channels) { view.setInt16(at, Math.round(channel[i] * gain * 32767), true); at += 2; }
   return new Blob([view], { type: 'audio/wav' });
 }
-async function renderLoop(bars) {
+const hasEvents = (t) => (t.mode === 'drum' ? t.steps.some(Boolean) : t.notes.length > 0);
+async function renderLoop(repeats) {
   await readyHits();
-  if (!beat.lanes.some((l) => !l.mute && hits.has(l.id) && l.on.includes(true))) throw new Error('Rien à exporter : ajoute des sons et des pas');
-  const rate = 44100, length = stepLength(), count = bars * STEPS, frames = Math.round(count * length * rate);
-  const ctx = new OfflineAudioContext(2, frames + rate * 4, rate), playing = new Map();
-  const master = ctx.createGain();
-  master.gain.value = 0.8;
-  master.connect(ctx.destination);
-  for (let n = 0; n < count; n++) {
-    const step = n % STEPS;
-    for (const lane of beat.lanes) if (lane.on[step] && !lane.mute) strike(ctx, master, lane, n * length + swing(step, length), playing);
-  }
+  if (!beat.tracks.some((t) => audible(t) && hasEvents(t) && (t.id ? hits.has(t.id) : t.synth))) throw new Error('Rien à exporter : ajoute des pas ou des notes');
+  audioContext();
+  const rate = 44100, length = stepLength(), total = totalSteps(), count = total * repeats, frames = Math.round(count * length * rate);
+  const c = new OfflineAudioContext(2, frames + rate * 4, rate), g = buildGraph(c);
+  mix(g, 0.8);
+  for (let n = 0; n < count; n++) playStep(g, n % total, n * length + swingOf(n % total, length), length);
   // Comme à l'écoute, le premier coup du tour suivant coupe la queue du dernier.
-  for (const [lane, voice] of playing) {
-    const first = lane.on.indexOf(true);
-    fade(voice, count * length + first * length + swing(first, length));
+  for (const [id, voice] of g.voices) {
+    const t = beat.tracks.find((x) => x.uid === id);
+    const first = t.mode === 'drum' ? t.steps.findIndex(Boolean) : Math.min(...t.notes.map((n) => n.s));
+    fade(voice, (count + first) * length + swingOf(first, length));
   }
-  const out = await ctx.startRendering();
+  const out = await c.startRendering();
   // La résonance qui dépasse revient au début : la boucle s'enchaîne sans coupure.
-  return wavBlob([0, 1].map((c) => {
-    const data = out.getChannelData(c), loop = data.slice(0, frames);
+  return wavBlob([0, 1].map((side) => {
+    const data = out.getChannelData(side), loop = data.slice(0, frames);
     for (let i = frames; i < data.length; i++) loop[(i - frames) % frames] += data[i];
     return loop;
   }), rate);
 }
-function loopFile() {
-  const time = new Date().toTimeString().slice(0, 8).replaceAll(':', '');
-  return `Rythme ${STYLES[beat.style][0]} ${Math.round(beatBpm())}bpm ${time}.wav`;
+// Fichier MIDI : un canal par piste mélodique, la batterie sur le canal 10.
+function midiBlob(repeats) {
+  const NOTE = { kick: 36, snare: 38, clap: 39, hat: 42, openhat: 46, perc: 56, tom: 45, cymbal: 49 };
+  const PROGRAM = { piano: 0, epiano: 4, bell: 14, guitar: 25, bass: 38, sub808: 39, strings: 48, brass: 61, lead: 81, pluck: 45, pad: 89, synth: 90 };
+  const tracks = beat.tracks.filter((t) => audible(t) && hasEvents(t) && t.role !== 'loop');
+  if (!tracks.length) return null;
+  const total = totalSteps(), end = total * repeats * 24;
+  const tick = (step) => step * 24 + (step % 2 ? Math.round(beat.swing * 12) : 0);
+  const varint = (v) => { const out = [v & 127]; while ((v >>>= 7)) out.unshift((v & 127) | 128); return out; };
+  const text = (type, value) => { const bytes = [...new TextEncoder().encode(value)]; return [0xff, type, ...varint(bytes.length), ...bytes]; };
+  const u32 = (v) => [v >>> 24, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  // [instant, ordre, octets] : à instant égal, les notes s'éteignent avant que d'autres s'allument.
+  const chunk = (events) => {
+    events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let at = 0;
+    const body = [];
+    for (const [time, , bytes] of events) { body.push(...varint(time - at), ...bytes); at = time; }
+    body.push(...varint(Math.max(0, end - at)), 0xff, 0x2f, 0);
+    return [0x4d, 0x54, 0x72, 0x6b, ...u32(body.length), ...body];
+  };
+  const tempo = Math.round(60e6 / beatBpm());
+  const chunks = [chunk([[0, 0, text(3, beat.name)], [0, 0, [0xff, 0x51, 3, tempo >> 16, (tempo >> 8) & 255, tempo & 255]], [0, 0, [0xff, 0x58, 4, 4, 2, 24, 8]]])];
+  let melodic = 0;
+  for (const t of tracks) {
+    const channel = t.mode === 'drum' ? 9 : [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][melodic++ % 15];
+    const events = [[0, 0, text(3, t.label)]];
+    if (channel !== 9) events.push([0, 0, [0xc0 | channel, PROGRAM[t.synth] ?? 80]]);
+    const note = (from, to, key, v) => events.push([from, 2, [0x90 | channel, key, clamp(Math.round(v * 127), 1, 127)]], [to, 1, [0x80 | channel, key, 0]]);
+    for (let r = 0; r < repeats; r++) {
+      const at = r * total;
+      if (t.mode === 'drum') t.steps.forEach((v, s) => { if (v) note(tick(at + s), tick(at + s) + 12, NOTE[t.role] ?? 75, v); });
+      else for (const n of t.notes) note(tick(at + n.s), tick(at + n.s + n.l), n.n, n.v);
+    }
+    chunks.push(chunk(events));
+  }
+  const head = [0x4d, 0x54, 0x68, 0x64, ...u32(6), 0, 1, 0, chunks.length, 0, 96];
+  return new Blob([new Uint8Array([...head, ...chunks.flat()])], { type: 'audio/midi' });
 }
-async function downloadLoop() {
-  const url = URL.createObjectURL(await renderLoop(Number($('#beat-bars').value)));
-  h('a', { href: url, download: loopFile() }).click();
+// Le tempo et la tonalité dans le nom : l'analyse du serveur les reprend.
+function loopName() {
+  const time = new Date().toTimeString().slice(0, 8).replaceAll(':', '');
+  const tuned = beat.scale !== 'chrom' && beat.tracks.some((t) => t.mode === 'notes' && t.notes.length);
+  const key = tuned ? ` ${beat.key}${chordScale()[2] === 3 ? 'min' : 'maj'}` : '';
+  return `${beat.name.replace(/[\\/:*?"<>|.]+/g, ' ').trim() || 'Rythme'}${key} ${Math.round(beatBpm())}bpm ${time}`;
+}
+function offerFile(blob, name) {
+  const url = URL.createObjectURL(blob);
+  h('a', { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
+const repeats = () => Number($('#beat-reps').value);
+async function downloadLoop() {
+  offerFile(await renderLoop(repeats()), `${loopName()}.wav`);
+}
+function downloadMidi() {
+  const blob = midiBlob(repeats());
+  if (!blob) throw new Error('Rien à exporter en MIDI');
+  offerFile(blob, `${loopName()}.mid`);
+}
 async function saveLoop() {
-  const blob = await renderLoop(Number($('#beat-bars').value)), file = loopFile(), name = `Rythmes de ${me.username}`;
+  const wav = await renderLoop(repeats()), midi = midiBlob(repeats()), file = loopName(), name = `Rythmes de ${me.username}`;
   const pack = (await api('/api/packs')).find((p) => p.name === name && p.editable && p.source === 'up');
   const data = new FormData();
   // L'ordre compte : le serveur lit ces champs avant les fichiers.
   data.append('name', name);
   data.append('visibility', 'private');
   if (pack) data.append('target', pack.id);
-  data.append('files', blob, file);
+  data.append('files', wav, `${file}.wav`);
+  if (midi) data.append('files', midi, `${file}.mid`);
   const r = await fetch('/api/packs', { method: 'POST', body: data });
   const result = await r.json().catch(() => null);
   if (!r.ok) throw new Error(result?.error || `Erreur ${r.status}`);
@@ -281,43 +797,5 @@ async function saveLoop() {
   const see = $('#beat-saved');
   see.hidden = false;
   see.onclick = () => openPack(result.id);
-  toast(`« ${file} » ajouté à « ${name} »`);
+  toast(`« ${file} » ajouté à « ${name} »${midi ? ' (WAV et MIDI)' : ''}`);
 }
-// Un envoi ou un rendu à la fois : un double-clic créerait deux fois le fichier.
-const exclusive = (button, run) => (button.onclick = guard(async () => {
-  button.disabled = true;
-  try { await run(); } finally { button.disabled = false; }
-}));
-
-/* ---------- commandes ---------- */
-$('#beat-style').append(...Object.entries(STYLES).map(([key, [label]]) => new Option(label, key)));
-$('#beat-style').onchange = (e) => {
-  beat.style = e.target.value;
-  applyStyle(beat, beat.style);
-  setTempo(STYLES[beat.style][1]);
-  saveBeat();
-  renderBeat();
-};
-$('#beat-swing').oninput = (e) => {
-  beat.swing = Number(e.target.value);
-  e.target.style.setProperty('--fill', `${(beat.swing / 0.6) * 100}%`);
-  saveBeat();
-};
-$('#beat-play').onclick = guard(toggleBeat);
-exclusive($('#beat-kit'), randomKit);
-$('#beat-clear').onclick = () => {
-  for (const lane of beat.lanes) lane.on = pattern();
-  saveBeat();
-  renderBeat();
-};
-exclusive($('#beat-save'), saveLoop);
-exclusive($('#beat-wav'), downloadLoop);
-// La fenêtre Windows et le plugin refusent les adresses « blob: » : on y passe par la bibliothèque.
-$('#beat-wav').hidden = Boolean(window.LS_SHELL || window.LS_DESKTOP);
-// En phase de capture : sur cette page, Espace pilote le rythme et non le lecteur.
-window.addEventListener('keydown', (e) => {
-  if (view !== 'beat' || e.key !== ' ' || !me || e.ctrlKey || e.metaKey || $('#dialog').open || !$('#palette').hidden || e.target.closest?.('input,textarea,select')) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  guard(toggleBeat)();
-}, true);
