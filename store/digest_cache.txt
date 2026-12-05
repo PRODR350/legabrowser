@@ -1,1 +1,1 @@
-ghcr.io/prodr350/legabrowser:0.9.0 sha256:37d2c6ccf6e8421c2417e84ed070bcfc6c40b52c8ba23bfbcd22a187f93ba027
+ghcr.io/prodr350/legabrowser:0.10.0 sha256:41ee737257003fb011ea3865068c576dfb49b5b1244acb0bd20efebff2b87fcd
