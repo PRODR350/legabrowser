@@ -2,7 +2,7 @@ name: legabrowser
 
 services:
   legabrowser:
-    image: ghcr.io/prodr350/legabrowser:0.10.0@sha256:41ee737257003fb011ea3865068c576dfb49b5b1244acb0bd20efebff2b87fcd
+    image: ghcr.io/prodr350/legabrowser:0.11.0@sha256:43a512eaf8da20d9e52b24175fcc5fa4408d5c6e518543e1bd54d1e99333bf1f
     container_name: legabrowser
     restart: unless-stopped
     ports:
@@ -31,7 +31,7 @@ x-casaos:
   index: /
   port_map: "8787"
   scheme: http
-  version: "0.10.0"
+  version: "0.11.0"
   icon: https://prodr350.github.io/legabrowser/apps/io.github.prodr350.legabrowser/assets/icon.png
   title:
     en_US: LegaBrowser
