@@ -1,6 +1,7 @@
 mod admin;
 mod analyze;
 mod auth;
+mod avatars;
 mod collections;
 mod db;
 mod dedup;
@@ -160,6 +161,9 @@ fn router(app: Shared) -> Router {
         .route("/api/auth/password", post(auth::password))
         .route("/api/auth/sessions", get(auth::sessions))
         .route("/api/auth/sessions/{id}", delete(auth::revoke))
+        .route("/api/auth/avatar", put(avatars::save).delete(avatars::remove).layer(DefaultBodyLimit::max(avatars::LIMIT)))
+        .route("/api/avatars", get(avatars::list))
+        .route("/api/avatars/{id}", get(avatars::image))
         .route("/api/vendors", get(admin::vendors).post(admin::add_vendor))
         .route("/api/vendors/{id}", patch(admin::edit_vendor).delete(admin::delete_vendor))
         .route("/api/admin/overview", get(admin::overview))

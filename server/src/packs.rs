@@ -194,6 +194,7 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
     let mut total = 0u64;
     let mut files = 0usize;
     let mut keep_zip = false;
+    let mut auto_name = false;
     let mut archives: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut loose = 0usize;
     let broken = |_| bad("Envoi interrompu ou invalide");
@@ -211,6 +212,8 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
             }
             // Précède les fichiers dans le formulaire.
             "keep_zip" => keep_zip = field.text().await.map_err(broken)? == "1",
+            // Le nom vient du fichier envoyé : le dossier racine d'une archive peut le remplacer.
+            "auto_name" => auto_name = field.text().await.map_err(broken)? == "1",
             "target" => up.target = field.text().await.map_err(broken)?.parse().ok(),
             "files" => {
                 let Some(rel) = field.file_name().and_then(clean_path) else { continue };
@@ -252,14 +255,22 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
     }
     if !archives.is_empty() {
         let (work, pack) = (staging.to_path_buf(), up.name.clone());
-        tokio::task::spawn_blocking(move || {
+        let root = tokio::task::spawn_blocking(move || {
             let first: Vec<_> = archives.iter().filter(|a| !unpack::is_following_volume(&a.0)).collect();
             let alone = first.len() == 1 && loose == 0;
             let mut unpacker = Unpacker { budget: limit.saturating_mul(4), entries: 0, work: &work };
-            first.iter().try_for_each(|(source, rel)| unpacker.import(source, rel, &pack, alone, &work.join("files")))
+            let mut root = None;
+            for (source, rel) in first {
+                root = unpacker.import(source, rel, &pack, alone, &work.join("files"))?.or(root);
+            }
+            anyhow::Ok(root)
         })
         .await?
         .map_err(|e| bad(format!("Archive refusée : {e}")))?;
+        if let Some(root) = root.filter(|_| auto_name) {
+            let words: Vec<&str> = root.split(['_', '+', ' ']).filter(|w| !w.is_empty()).collect();
+            up.name = words.join(" ").chars().take(100).collect();
+        }
     }
     Ok(up)
 }

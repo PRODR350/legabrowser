@@ -1255,6 +1255,23 @@ function looseName(files) {
   return common.length >= 4 ? common : `Fichiers du ${new Date().toLocaleDateString('fr-FR').replaceAll('/', '-')}`;
 }
 
+// Mots qui désignent une rubrique d'un pack, pas un pack. À garder d'accord avec `PARTS` dans unpack.rs.
+const PARTS = new Set(('audio wav wavs aiff mp mid midi preset presets sample samples sound sounds one shot shots oneshot oneshots '
+  + 'loop loops drum drums kick kicks snare snares clap claps hat hats hihat hihats perc percs percussion bass basses synth synths '
+  + 'lead leads pad pads pluck plucks fx effect effects sfx vocal vocals vox fill fills melody melodies chord chords demo demos '
+  + 'track tracks project projects flp stem stems instrument instruments song starter starters construction kit kits serum bank banks '
+  + 'content files extras bonus data pack packs elements and').split(' '));
+const words = (name) => name.toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
+
+// Dossier qui rassemble des packs : la plupart de ses sous-dossiers ne sont ni des rubriques ni à son nom.
+function holdsPacks(top, files) {
+  const subs = new Set(files.filter(([, p]) => p.includes('/')).map(([, p]) => p.slice(0, p.indexOf('/'))));
+  const archives = byArchive(files.filter(([, p]) => !p.includes('/') && ARCHIVE.test(p))).length;
+  const own = words(top).filter((w) => !PARTS.has(w));
+  const parts = [...subs].filter((s) => words(s).every((w) => PARTS.has(w)) || words(s).some((w) => own.includes(w))).length;
+  return subs.size + archives > 1 && parts * 2 < subs.size + archives;
+}
+
 // Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul.
 function planPacks(list) {
   const folders = new Map(), loose = [], out = [];
@@ -1272,6 +1289,7 @@ function planPacks(list) {
     const split = onlyArchives ? byArchive(files.filter(([, p]) => ARCHIVE.test(p))) : [];
     // Un dossier de téléchargements : chaque archive devient un pack.
     if (split.length > 1) out.push(...split);
+    else if (holdsPacks(top, files) && confirm(`« ${top} » contient plusieurs packs.\n\nOK : un pack par dossier, ZIP ou RAR.\nAnnuler : un seul pack « ${top} ».`)) out.push(...planPacks(files));
     else out.push({ name: packName(top), files });
   }
   const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p)));
@@ -1321,7 +1339,7 @@ function addFiles(list) {
   if (wished) { wished.name = queue.next; nameNext(''); }
   for (const pack of packs) {
     const own = pack === wished && can('share') ? { ...options, visibility: 'shared' } : options;
-    const item = { ...pack, auto: pack.name, options: own, state: 'wait', note: '', el: h('li', {}), size: pack.files.reduce((n, [f]) => n + f.size, 0) };
+    const item = { ...pack, auto: pack.name, wished: pack === wished, options: own, state: 'wait', note: '', el: h('li', {}), size: pack.files.reduce((n, [f]) => n + f.size, 0) };
     queue.items.push(item);
     $('#queue').append(item.el);
     paint(item);
@@ -1446,6 +1464,7 @@ async function uploadPack(item) {
   data.append('name', item.name);
   data.append('visibility', visibility);
   if (keep_zip) data.append('keep_zip', '1');
+  if (item.name === item.auto && !item.wished) data.append('auto_name', '1');
   if (pack) data.append('target', pack.id);
   for (const [file, path] of pack ? send.map((i) => files[i]) : files) data.append('files', file, path);
   return postPack(item, data);
@@ -1565,6 +1584,7 @@ importView.addEventListener('drop', guard(async (e) => {
 /* ---------- réglages et analyse ---------- */
 async function loadSettings() {
   guard(loadAccount)();
+  guard(loadAvatars)();
   const s = await api('/api/status');
   $('#native-panel').hidden = !native;
   loadShellPanel();
@@ -1644,6 +1664,7 @@ async function start() {
   applyService();
   $('#who').textContent = me.username + (me.is_admin ? ' (admin)' : '');
   $('#who').dataset.initial = me.username.slice(0, 1).toUpperCase();
+  guard(loadAvatars)();
   const note = $('select[data-f=key]');
   if (note.length === 1) NOTES.forEach((n) => note.add(new Option(n, n)));
   if (native) guard(linkDevice)();

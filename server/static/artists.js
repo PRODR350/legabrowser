@@ -13,7 +13,7 @@ const SORTS = {
 
 async function loadArtists() {
   const no = ++board.no;
-  const { items: list, artists } = await api('/api/projects');
+  const [{ items: list, artists }] = await Promise.all([api('/api/projects'), loadAvatars().catch(() => {})]);
   if (no !== board.no) return;
   board.list = list;
   board.accounts = artists;
@@ -26,7 +26,11 @@ async function classify(ids, change) {
   await loadArtists();
 }
 
-const avatar = (name) => h('span', { className: `avatar${name ? '' : ' unknown'}`, style: `--hue:${hash(name) % 360}` }, name ? name.slice(0, 1).toUpperCase() : '?');
+// Photos de profil, choisies par chaque compte dans ses réglages : pseudo → adresse de l'image.
+let photos = {};
+const photoOf = (name) => (Object.hasOwn(photos, name) ? photos[name] : '');
+const avatar = (name) => h('span', { className: `avatar${name ? '' : ' unknown'}`, style: `--hue:${hash(name) % 360}` },
+  photoOf(name) ? h('img', { src: photoOf(name), alt: '' }) : name ? name.slice(0, 1).toUpperCase() : '?');
 const day = (time) => new Date(time * 1000).toLocaleDateString('fr-FR');
 
 // Un artiste est un compte du serveur ; les projets qu'aucun compte ne revendique restent à part.
@@ -169,6 +173,41 @@ function classifyDialog(p) {
     if (Object.keys(change).length) await classify([p.id], change);
   });
 }
+
+async function loadAvatars() {
+  photos = await api('/api/avatars');
+  const mine = photoOf(me.username);
+  $('#who').classList.toggle('pic', Boolean(mine));
+  $('#who').style.setProperty('--photo', mine ? `url("${mine}")` : 'none');
+  $('#avatar-preview').replaceChildren(avatar(me.username));
+  $('#avatar-remove').hidden = !mine;
+}
+
+// Recadrée au carré et réduite ici : le serveur ne reçoit qu'une petite image.
+async function squarePhoto(file) {
+  const image = await createImageBitmap(file).catch(() => { throw new Error('Image illisible'); });
+  const side = Math.min(image.width, image.height);
+  const canvas = h('canvas', { width: 256, height: 256 });
+  const draw = canvas.getContext('2d');
+  draw.imageSmoothingQuality = 'high';
+  draw.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 256, 256);
+  image.close();
+  return new Promise((done) => canvas.toBlob(done, 'image/webp', 0.9));
+}
+
+$('#avatar-file').onchange = guard(async (e) => {
+  const [file] = e.target.files;
+  e.target.value = '';
+  if (!file) return;
+  const r = await fetch('/api/auth/avatar', { method: 'PUT', body: await squarePhoto(file) });
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || `Erreur ${r.status}`);
+  await loadAvatars();
+  toast('Photo de profil enregistrée');
+});
+$('#avatar-remove').onclick = guard(async () => {
+  await api('/api/auth/avatar', 'DELETE');
+  await loadAvatars();
+});
 
 $('#bulk-state').append(new Option('Changer l’état…', '-'), ...STATES.map(([v, l]) => new Option(l, v)), new Option('Automatique', ''));
 $('#bulk-state').onchange = guard(async (e) => {

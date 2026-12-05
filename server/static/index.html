@@ -235,6 +235,8 @@
       <div class="panel" id="account-panel">
         <h3>Mon compte</h3>
         <p id="account-role"></p>
+        <div class="row"><span id="avatar-preview"></span><label class="button">Choisir une photo de profil<input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" hidden></label><button type="button" id="avatar-remove" hidden>Retirer</button></div>
+        <p>Visible par tous les comptes, dans l’onglet Artistes et sur l’accueil.</p>
         <form id="password-form" class="row"><input type="password" name="current" placeholder="Mot de passe actuel" autocomplete="current-password" required><input type="password" name="password" placeholder="Nouveau mot de passe" autocomplete="new-password" required><button type="submit">Changer</button></form>
         <h3>Appareils connectés</h3>
         <ul id="sessions" class="sessions"></ul>

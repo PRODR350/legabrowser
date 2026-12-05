@@ -24,6 +24,35 @@ fn redundant(folder: &str, names: &[&str]) -> bool {
     })
 }
 
+/// Mots qui désignent une rubrique d'un pack, pas un pack. À garder d'accord avec `PARTS` dans app.js.
+const PARTS: &str = "audio wav wavs aiff mp mid midi preset presets sample samples sound sounds one shot shots oneshot oneshots \
+loop loops drum drums kick kicks snare snares clap claps hat hats hihat hihats perc percs percussion bass basses synth synths \
+lead leads pad pads pluck plucks fx effect effects sfx vocal vocals vox fill fills melody melodies chord chords demo demos \
+track tracks project projects flp stem stems instrument instruments song starter starters construction kit kits serum bank banks \
+content files extras bonus data pack packs elements and";
+
+fn is_part(name: &str) -> bool {
+    name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).all(|w| PARTS.split(' ').any(|p| p.eq_ignore_ascii_case(w)))
+}
+
+/// Le dossier qui contient toute l'archive, quand il porte le nom d'un pack et non d'une rubrique.
+fn pack_root(source: &Path) -> Option<String> {
+    let mut root: Option<String> = None;
+    for rel in entries(source).ok()?.iter().filter_map(|n| n.as_deref().and_then(clean_path)) {
+        if !scan::is_indexed(&rel) && !covers::is_image(&rel) {
+            continue;
+        }
+        let mut parts = rel.iter();
+        let first = parts.next()?.to_string_lossy().into_owned();
+        parts.next()?;
+        if root.as_ref().is_some_and(|r| *r != first) {
+            return None;
+        }
+        root = Some(first);
+    }
+    root.filter(|r| !is_part(r))
+}
+
 fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
@@ -72,19 +101,23 @@ pub struct Unpacker<'a> {
 
 impl Unpacker<'_> {
     /// Importe `source`, reçue sous le nom `rel`, dans `files`. `alone` : elle constitue tout le pack.
-    pub fn import(&mut self, source: &Path, rel: &Path, pack: &str, alone: bool, files: &Path) -> anyhow::Result<()> {
+    /// Rend alors le nom de son dossier racine, quand il dit autre chose que celui de l'archive.
+    pub fn import(&mut self, source: &Path, rel: &Path, pack: &str, alone: bool, files: &Path) -> anyhow::Result<Option<String>> {
         if is_loop_package(source)? {
             let target = unique(files.join(rel));
             std::fs::create_dir_all(target.parent().unwrap())?;
             std::fs::rename(source, target)?;
-            return Ok(());
+            return Ok(None);
         }
         let stem = stem(rel);
         let dest = if alone { files.to_path_buf() } else { files.join(rel.parent().unwrap_or(Path::new(""))).join(&stem) };
         // « Constructeur - Pack » : le dossier racine ne reprend souvent que le titre.
         let title = pack.split_once(" - ").map_or(pack, |x| x.1);
-        self.extract(source, &dest, &[&stem, pack, title], 0)?;
-        Ok(())
+        let root = alone.then(|| pack_root(source)).flatten().filter(|r| !redundant(r, &[&stem, pack, title]));
+        let mut names = vec![stem.as_str(), pack, title];
+        names.extend(root.as_deref());
+        self.extract(source, &dest, &names, 0)?;
+        Ok(root)
     }
 
     /// Décompresse ce qui est reconnu et dit combien de fichiers.
@@ -277,8 +310,25 @@ mod tests {
         let pack = work.join("pack.zip");
         zipped(&pack, &[("Neon Kit/Kicks/k.wav", b"k")]);
         let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
-        unpacker.import(&pack, Path::new("vnd_77.zip"), "Maker - Neon Kit", true, &files).unwrap();
-        assert!(files.join("Kicks/k.wav").is_file());
+        let root = unpacker.import(&pack, Path::new("vnd_77.zip"), "Maker - Neon Kit", true, &files).unwrap();
+        assert!(root.is_none() && files.join("Kicks/k.wav").is_file());
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn the_root_folder_of_an_archive_names_the_pack() {
+        let work = std::env::temp_dir().join(format!("ls-unpack-{}", random_token()));
+        for (root, named) in [("KSHMR-Vol.3", true), ("Drum Samples", false)] {
+            let files = work.join(root).join("files");
+            std::fs::create_dir_all(&files).unwrap();
+            let pack = work.join(root).join("pack.zip");
+            zipped(&pack, &[(&format!("{root}/KSHMR_Drums/k.wav"), b"k"), (&format!("{root}/KSHMR_Fills/f.wav"), b"f")]);
+            let mut unpacker = Unpacker { budget: 1 << 20, entries: 0, work: &work };
+            let found = unpacker.import(&pack, Path::new("download_77.zip"), "download 77", true, &files).unwrap();
+            assert_eq!(found.as_deref(), named.then_some(root));
+            let inside = if named { files.clone() } else { files.join(root) };
+            assert!(inside.join("KSHMR_Drums/k.wav").is_file(), "{root}");
+        }
         std::fs::remove_dir_all(work).unwrap();
     }
 }

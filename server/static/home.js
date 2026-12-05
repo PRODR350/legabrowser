@@ -16,9 +16,9 @@ const when = (at) => h('time', { 'data-at': at, title: new Date(at * 1000).toLoc
 
 async function loadHome() {
   const no = ++home.no;
-  const data = await api('/api/home');
+  const [data] = await Promise.all([api('/api/home'), loadAvatars().catch(() => {})]);
   if (no !== home.no) return;
-  const seen = JSON.stringify(data);
+  const seen = JSON.stringify([data, photos]);
   // Un rafraîchissement sans nouveauté ne doit pas déplacer ce qu'on est en train de lire.
   if (seen === home.shown) return $$('#view-home time').forEach((t) => (t.textContent = ago(Number(t.dataset.at))));
   home.shown = seen;
@@ -54,7 +54,7 @@ function fillHome(id, children, empty) {
 
 function recentRow(p) {
   const el = h('div', { className: 'recent', draggable: true, title: p.rel_path, onclick: () => guard(details)(p) },
-    h('span', { className: `avatar${p.artist ? '' : ' unknown'}`, style: `--hue:${hash(p.artist || '') % 360}` }, p.artist ? p.artist.slice(0, 1).toUpperCase() : '?'),
+    avatar(p.artist || ''),
     h('div', { style: 'min-width:0' },
       h('div', { className: 'title' }, p.name),
       h('div', { className: 'sub' }, [p.artist || 'Sans artiste', p.pack, p.bpm && `${fmtBpm(p.bpm)} BPM`].filter(Boolean).join(' · '))),
