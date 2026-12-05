@@ -443,7 +443,35 @@
           button('Enregistrer les genres détectés', () => send({ adopt_genre: true })),
           button('Enregistrer les constructeurs reconnus', () => send({ adopt_vendor: true })))),
       panel('', h('div', { className: 'row bar' }, search, missing), count, body),
-    ];
+      me.is_admin && compilations(),
+    ].filter(Boolean);
+  }
+
+  // Dossiers du dossier principal qui contiennent d'autres packs.
+  function compilations() {
+    const list = h('div', {});
+    const search = async () => {
+      const found = await api('/api/admin/tidy');
+      if (!found.length) return list.replaceChildren(h('p', {}, 'Aucune compilation : chaque pack est à la racine du dossier principal.'));
+      const chosen = new Set(found.filter((p) => p.sure).map((p) => p.id));
+      const rows = found.map((p) => {
+        const box = h('input', { type: 'checkbox', checked: p.sure, onchange: () => { box.checked ? chosen.add(p.id) : chosen.delete(p.id); } });
+        const subs = p.subs.map((s) => (s.taken ? `${s.name} (déjà à la racine)` : s.name)).join(', ');
+        return h('label', { className: 'check' }, box, h('span', {}, h('b', {}, p.name), h('small', { className: 'dim block' }, [p.genre && `Genre ${p.genre}`, subs].filter(Boolean).join(' · '))));
+      });
+      list.replaceChildren(...rows, h('div', { className: 'row' }, button('Sortir les packs cochés', async () => {
+        if (!chosen.size) return toast('Coche au moins un dossier');
+        if (!confirm('Les packs des dossiers cochés remontent à la racine du dossier principal, sur le serveur. Un pack déjà présent à la racine est complété et les fichiers identiques en double sont effacés. Continuer ?')) return;
+        const done = await api('/api/admin/tidy', 'POST', { ids: [...chosen] });
+        toast(plural(done.moved, 'pack rangé', 'packs rangés'));
+        await libraryChanged();
+        watchScan();
+        await loadAdmin();
+      }, { className: 'primary' })));
+    };
+    return panel('Compilations dans le dossier principal',
+      h('p', {}, 'Cherche les dossiers qui contiennent plusieurs packs. Rien ne bouge avant ta confirmation ; vérifie les dossiers cochés.'),
+      h('div', { className: 'row' }, button('Chercher', search)), list);
   }
 
   /* ---------- constructeurs ---------- */

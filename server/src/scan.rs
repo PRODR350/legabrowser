@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use crate::packs::{clean_component, is_mac_junk};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -18,6 +19,8 @@ pub struct ScanState {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
     gate: Mutex<()>,
+    /// Tenu pendant un parcours ou un rangement du dossier principal. Se prend avant la base.
+    pub library: Mutex<()>,
 }
 
 pub struct Found {
@@ -55,13 +58,22 @@ pub fn request(app: &Arc<App>, prune_all: bool) {
 }
 
 /// Fichiers indexés, images candidates aux couvertures, et faux si un dossier n'a pas pu être lu.
+/// Les restes `__MACOSX` rencontrés sont effacés du disque.
 fn walk(dir: &Path) -> (Vec<Found>, Vec<(String, u64)>, bool) {
     let mut out = Vec::new();
     let mut images = Vec::new();
     let mut complete = true;
+    let mut junk = Vec::new();
     let walker = walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
-        e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')
-            && e.file_name() != "__MACOSX"
+        if e.depth() == 0 {
+            return true;
+        }
+        let name = e.file_name().to_string_lossy();
+        if is_mac_junk(&name) {
+            junk.push(e.path().to_path_buf());
+            return false;
+        }
+        !name.starts_with('.')
     });
     for entry in walker {
         let Ok(entry) = entry else {
@@ -93,6 +105,12 @@ fn walk(dir: &Path) -> (Vec<Found>, Vec<(String, u64)>, bool) {
             mtime,
         });
     }
+    for path in junk {
+        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if let Err(e) = removed {
+            eprintln!("scan: {} non effacé : {e}", path.display());
+        }
+    }
     (out, images, complete)
 }
 
@@ -110,7 +128,7 @@ pub fn plugin_list<S: AsRef<str>>(names: &[S]) -> String {
     if names.is_empty() { String::new() } else { format!(",{},", names.join(",")) }
 }
 
-fn lib_pack(c: &Connection, name: &str) -> rusqlite::Result<i64> {
+pub fn lib_pack(c: &Connection, name: &str) -> rusqlite::Result<i64> {
     if let Some(id) = c
         .query_row("SELECT id FROM packs WHERE source='lib' AND name=?1", [name], |r| r.get(0))
         .optional()?
@@ -135,7 +153,9 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
         &f.rel
     };
     let meta_path = if root == "up" { format!("pack/{meta_path}") } else { meta_path.to_string() };
-    let pack_name: String = c.prepare_cached("SELECT name FROM packs WHERE id=?1")?.query_row([pack], |r| r.get(0))?;
+    let (pack_name, pack_genre): (String, String) = c
+        .prepare_cached("SELECT name,genre FROM packs WHERE id=?1")?
+        .query_row([pack], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let m = meta::parse(&meta::sorting_path(&pack_name, &f.rel));
     let ext = ext.to_ascii_lowercase();
     let family = formats::family(&ext).unwrap_or("audio");
@@ -144,7 +164,7 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
         "preset" => plugin_list(formats::plugin_from_path(&meta_path, &ext).as_slice()),
         _ => String::new(),
     };
-    let genre = meta::genre(&pack_name, f.rel.split_once('/').map_or(f.rel.as_str(), |x| x.1));
+    let genre = meta::sample_genre(&pack_name, &pack_genre, f.rel.split_once('/').map_or(f.rel.as_str(), |x| x.1));
     let tags = if m.tags.is_empty() { String::new() } else { format!(",{},", m.tags.join(",")) };
     c.execute(
         "INSERT INTO samples(pack_id,root,rel_path,folder,filename,name,ext,size,mtime,
@@ -190,7 +210,38 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
     Ok(())
 }
 
+/// Un dossier posé dans le dossier principal et pas encore analysé est indexé avant toute
+/// comparaison. Vrai s'il vient de l'être.
+pub fn adopt(app: &App, name: &str) -> anyhow::Result<bool> {
+    let Some(folder) = clean_component(name) else { return Ok(false) };
+    let dir = app.library_dir().join(&folder);
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let known = |c: &Connection| -> rusqlite::Result<bool> {
+        let lib: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM packs WHERE source='lib' AND name=?1)", [&folder], |r| r.get(0))?;
+        Ok(lib || storage::owned(c)?.contains(&dir))
+    };
+    if known(&app.db.lock().unwrap())? {
+        return Ok(false);
+    }
+    let _library = app.scan.library.lock().unwrap();
+    let (found, _, _) = walk(&dir);
+    let mut c = app.db.lock().unwrap();
+    if found.is_empty() || known(&c)? {
+        return Ok(false);
+    }
+    let tx = c.transaction()?;
+    let id = lib_pack(&tx, &folder)?;
+    for f in found {
+        upsert(&tx, id, "lib", &Found { rel: format!("{folder}/{}", f.rel), ..f })?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
 fn index_library(app: &App, prune_all: bool) -> anyhow::Result<()> {
+    let _library = app.scan.library.lock().unwrap();
     let dir = app.library_dir();
     if !dir.is_dir() {
         eprintln!("scan: dossier principal introuvable : {}", dir.display());

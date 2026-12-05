@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path as FsPath;
 
-pub struct Admin(User);
+pub struct Admin(pub User);
 
 impl FromRequestParts<Shared> for Admin {
     type Rejection = AppError;
@@ -42,7 +42,7 @@ pub async fn users(State(app): State<Shared>, Admin(me): Admin) -> Res<Json<Valu
     let used: HashMap<i64, i64> = c
         .prepare(
             "SELECT IFNULL(s.added_by,p.owner_id) AS who, SUM(s.size) FROM samples s JOIN packs p ON p.id=s.pack_id
-             WHERE s.root='up' AND IFNULL(s.added_by,p.owner_id) IS NOT NULL GROUP BY who",
+             WHERE (s.root='up' OR s.added_by IS NOT NULL) AND IFNULL(s.added_by,p.owner_id) IS NOT NULL GROUP BY who",
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;

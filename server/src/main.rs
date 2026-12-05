@@ -17,6 +17,7 @@ mod samples;
 mod scan;
 mod search;
 mod storage;
+mod tidy;
 mod unpack;
 mod wanted;
 mod web;
@@ -179,6 +180,7 @@ fn router(app: Shared) -> Router {
         .route("/api/admin/backup", get(admin::backup))
         .route("/api/admin/packs", get(admin::packs))
         .route("/api/admin/packs/bulk", post(admin::bulk))
+        .route("/api/admin/tidy", get(tidy::preview).post(tidy::apply))
         .route("/api/status", get(status))
         .route("/api/scan", post(rescan))
         .route("/api/settings/library", put(set_library))
@@ -197,6 +199,7 @@ fn router(app: Shared) -> Router {
         .route("/api/home", get(home::get))
         .route("/api/packs", get(packs::list).post(packs::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/packs/check", post(packs::check).layer(DefaultBodyLimit::max(16 << 20)))
+        .route("/api/packs/groups", post(packs::groups))
         .route("/api/packs/parts/{upload}", put(packs::part).layer(DefaultBodyLimit::max(packs::CHUNK + 1024)))
         .route("/api/packs/{id}", patch(packs::edit).delete(packs::delete))
         .route("/api/packs/{id}/zip", get(packs::zip_pack))

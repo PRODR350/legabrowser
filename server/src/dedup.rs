@@ -20,6 +20,8 @@ pub struct Entry {
 pub struct Pack {
     pub id: i64,
     pub name: String,
+    /// Nom de son dossier sur le serveur.
+    pub folder: String,
     pub uploaded: bool,
     pub owner: Option<i64>,
     pub shared: bool,
@@ -33,12 +35,18 @@ fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_lowercase()
 }
 
+impl Pack {
+    pub fn named(&self, name: &str) -> bool {
+        same_name(&self.name, name) || same_name(&self.folder, name)
+    }
+}
+
 /// Les packs que voit l'utilisateur, avec leurs fichiers.
 pub fn load(c: &Connection, user: &User) -> rusqlite::Result<Vec<Pack>> {
     let vis = Sql::visible(user);
     let mut packs: BTreeMap<i64, Pack> = BTreeMap::new();
     let mut st = c.prepare(&format!(
-        "SELECT p.id,p.name,p.source,p.owner_id,p.visibility,s.root,s.rel_path,s.size
+        "SELECT p.id,p.name,p.source,p.owner_id,p.visibility,s.root,s.rel_path,s.size,p.dir
          FROM samples s JOIN packs p ON p.id=s.pack_id WHERE {}",
         vis.where_sql()
     ))?;
@@ -47,14 +55,16 @@ pub fn load(c: &Connection, user: &User) -> rusqlite::Result<Vec<Pack>> {
         let id: i64 = r.get(0)?;
         let pack = match packs.entry(id) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => e.insert(Pack {
-                id,
-                name: r.get(1)?,
-                uploaded: r.get::<_, String>(2)? == "up",
-                owner: r.get(3)?,
-                shared: r.get::<_, String>(4)? == "shared",
-                files: Vec::new(),
-            }),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let name: String = r.get(1)?;
+                let uploaded = r.get::<_, String>(2)? == "up";
+                let folder = if uploaded {
+                    Path::new(&r.get::<_, String>(8)?).file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned())
+                } else {
+                    name.clone()
+                };
+                e.insert(Pack { id, name, folder, uploaded, owner: r.get(3)?, shared: r.get::<_, String>(4)? == "shared", files: Vec::new() })
+            }
         };
         let rel: String = r.get(6)?;
         let inner = rel.split_once('/').map_or(rel.as_str(), |x| x.1).to_string();
@@ -69,8 +79,8 @@ pub fn same_name(a: &str, b: &str) -> bool {
     !a.is_empty() && a == bare(b)
 }
 
-/// Packs qui sont déjà celui qu'on envoie, le meilleur d'abord : même nom (à soi, ou avec au
-/// moins un fichier commun), ou contenu largement commun sous un autre nom.
+/// Packs qui sont déjà celui qu'on envoie, le meilleur d'abord : même nom (de pack ou de dossier),
+/// ou contenu largement commun sous un autre nom.
 pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming], known: Option<i64>) -> Vec<&'a Pack> {
     let mut wanted: HashMap<(String, u64), usize> = HashMap::new();
     for (path, size) in incoming {
@@ -91,10 +101,10 @@ pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming],
                     *used <= *max
                 })
                 .count();
-            let same = same_name(&p.name, name);
+            let same = p.named(name);
             let alike = common >= 5
                 && (common * 5 >= incoming.len() * 4 || (common * 5 >= p.files.len() * 4 && common * 2 >= incoming.len()));
-            let is = known == Some(p.id) || (same && (p.owner == Some(user) || common > 0)) || alike;
+            let is = known == Some(p.id) || same || alike;
             is.then_some((p, same, common))
         })
         .collect();
@@ -102,13 +112,22 @@ pub fn find<'a>(packs: &'a [Pack], user: i64, name: &str, incoming: &[Incoming],
     found.into_iter().map(|f| f.0).collect()
 }
 
-/// Le pack qui peut recevoir les fichiers manquants. Le dossier principal n'est jamais modifié, et
-/// un envoi privé ne doit pas finir dans un pack partagé.
-pub fn target<'a>(found: &[&'a Pack], user: i64, private: bool, others: bool) -> Option<&'a Pack> {
-    found
-        .iter()
-        .copied()
-        .find(|p| p.uploaded && (p.owner == Some(user) || (others && p.shared)) && !(private && p.shared))
+/// Le pack qui peut recevoir les fichiers manquants : le sien, ou un pack partagé que des fichiers
+/// communs relient à l'envoi (`linked`). Un pack posé dans le dossier principal doit en plus porter
+/// le même nom, et « Divers » n'a pas de dossier. Un envoi privé ne finit pas dans un pack partagé.
+pub fn target<'a>(
+    found: &[&'a Pack],
+    user: i64,
+    name: &str,
+    private: bool,
+    others: bool,
+    linked: impl Fn(i64) -> bool,
+) -> Option<&'a Pack> {
+    found.iter().copied().find(|p| {
+        (p.owner == Some(user) || (others && p.shared && linked(p.id)))
+            && !(private && p.shared)
+            && (p.uploaded || (p.folder != "Divers" && p.named(name)))
+    })
 }
 
 /// Associe chaque fichier reçu à un fichier existant de même taille que `same` reconnaît. Un
@@ -225,7 +244,7 @@ mod tests {
             .iter()
             .map(|(inner, size)| Entry { root: "up".into(), rel: format!("{id}/{inner}"), inner: inner.to_string(), size: *size })
             .collect();
-        Pack { id, name: name.into(), uploaded: true, owner: Some(owner), shared, files }
+        Pack { id, name: name.into(), folder: name.into(), uploaded: true, owner: Some(owner), shared, files }
     }
 
     fn incoming(files: &[(&str, u64)]) -> Vec<Incoming> {
@@ -241,11 +260,17 @@ mod tests {
         let files = incoming(&[("neon_drums/Kicks/a.wav", 10), ("neon_drums/Kicks/c.wav", 12)]);
         let ids = |name: &str| find(&packs, 1, name, &files, None).iter().map(|p| p.id).collect::<Vec<_>>();
         assert_eq!(ids("neon-drums"), [1]);
-        // Un nom banal partagé sans aucun fichier commun reste un autre pack.
-        assert_eq!(ids("Drums"), [0i64; 0]);
+        // Le même nom suffit à reconnaître ; sans fichier commun, le pack d'un autre n'est pas complété.
+        assert_eq!(ids("Drums"), [2]);
+        assert!(target(&find(&packs, 1, "Drums", &files, None), 1, "Drums", false, true, |_| false).is_none());
         let found = find(&packs, 1, "neon-drums", &files, None);
-        assert!(target(&found, 1, false, true).is_some());
-        assert!(target(&found, 1, true, true).is_none());
+        assert!(target(&found, 1, "neon-drums", false, true, |_| true).is_some());
+        assert!(target(&found, 1, "neon-drums", true, true, |_| true).is_none());
+        // Un dossier posé à la main se complète aussi, s'il porte le même nom.
+        let mut hand = pack(4, "Hand Kit", 0, true, &[("a.wav", 1)]);
+        (hand.uploaded, hand.owner) = (false, None);
+        assert!(target(&[&hand], 1, "hand-kit", false, true, |_| true).is_some());
+        assert!(target(&[&hand], 1, "Other", false, true, |_| true).is_none());
 
         let matched = pair(&files, &found, |i, e| alike_path(&files[i].0, &e.inner));
         assert!(matched[0].is_some() && matched[1].is_none());

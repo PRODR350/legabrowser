@@ -1224,9 +1224,9 @@ const ARCHIVE = /\.(zip|rar|7z)$/i;
 const IMAGE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 // Notes jointes aux téléchargements : elles ne font pas d'un dossier d'archives un pack à lui seul.
 const NOTICE = /\.(txt|nfo|url|pdf|diz|sfv)$/i;
-const JUNK = /(^|\/)(\.|__MACOSX(\/|$))|(^|\/)(thumbs\.db|desktop\.ini)$/i;
-const SENDING = 2;
-const queue = { items: [], running: 0, next: '' };
+const JUNK = /(^|\/)(\.|_{1,2}MACOSX(\/|$))|(^|\/)(thumbs\.db|desktop\.ini)$/i;
+const SENDING = 3, CHECKING = 4;
+const queue = { items: [], running: 0, checking: 0, next: '' };
 
 // Le serveur tire le constructeur et le genre de ce nom : « Constructeur_-_Pack.part1.rar » doit rester lisible.
 function packName(raw) {
@@ -1263,18 +1263,24 @@ const PARTS = new Set(('audio wav wavs aiff mp mid midi preset presets sample sa
   + 'content files extras bonus data pack packs elements and').split(' '));
 const words = (name) => name.toLowerCase().split(/[^\p{L}]+/u).filter(Boolean);
 
-// Dossier qui rassemble des packs : la plupart de ses sous-dossiers ne sont ni des rubriques ni à son nom.
-function holdsPacks(top, files) {
+// Dossier qui rassemble des packs : la plupart de ses sous-dossiers ne sont ni des rubriques ni à son
+// nom. `sure` : son nom ne désigne qu'un genre ou une compilation et aucun son n'est posé à côté.
+function holdsPacks(top, files, group) {
   const subs = new Set(files.filter(([, p]) => p.includes('/')).map(([, p]) => p.slice(0, p.indexOf('/'))));
-  const archives = byArchive(files.filter(([, p]) => !p.includes('/') && ARCHIVE.test(p))).length;
-  const own = words(top).filter((w) => !PARTS.has(w));
+  const loose = files.filter(([, p]) => !p.includes('/'));
+  const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p))).length;
+  const sure = group && loose.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
+  const own = sure ? [] : words(top).filter((w) => !PARTS.has(w));
   const parts = [...subs].filter((s) => words(s).every((w) => PARTS.has(w)) || words(s).some((w) => own.includes(w))).length;
-  return subs.size + archives > 1 && parts * 2 < subs.size + archives;
+  const total = subs.size + archives;
+  return total > (sure ? 0 : 1) && parts * 2 < total && { sure };
 }
 
-// Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul.
-function planPacks(list) {
+// Un pack par archive et par dossier ; les fichiers lâchés ensemble en forment un seul. `groups` : les
+// dossiers qui ne nomment qu'un genre ou une compilation ; `group` : celui dont vient la liste.
+function planPacks(list, groups, group = '', nested = false) {
   const folders = new Map(), loose = [], out = [];
+  const from = (packs, name) => packs.map((pack) => ({ ...pack, group: name }));
   for (const [file, path] of list.filter(([, p]) => !JUNK.test(p))) {
     const cut = path.indexOf('/');
     if (cut < 0) loose.push([file, path]);
@@ -1285,12 +1291,14 @@ function planPacks(list) {
     }
   }
   for (const [top, files] of folders) {
+    const inside = groups.has(top) ? top : group;
     const onlyArchives = files.every(([, p]) => ARCHIVE.test(p) || IMAGE.test(p) || NOTICE.test(p));
     const split = onlyArchives ? byArchive(files.filter(([, p]) => ARCHIVE.test(p))) : [];
+    const held = split.length < 2 && holdsPacks(top, files, groups.has(top));
     // Un dossier de téléchargements : chaque archive devient un pack.
-    if (split.length > 1) out.push(...split);
-    else if (holdsPacks(top, files) && confirm(`« ${top} » contient plusieurs packs.\n\nOK : un pack par dossier, ZIP ou RAR.\nAnnuler : un seul pack « ${top} ».`)) out.push(...planPacks(files));
-    else out.push({ name: packName(top), files });
+    if (split.length > 1) out.push(...from(split, inside));
+    else if (held && (held.sure || confirm(`« ${top} » contient plusieurs packs.\n\nOK : un pack par dossier, ZIP ou RAR.\nAnnuler : un seul pack « ${top} ».`))) out.push(...planPacks(files, groups, inside, true));
+    else out.push({ name: packName(top), files, group });
   }
   const archives = byArchive(loose.filter(([, p]) => ARCHIVE.test(p)));
   const others = loose.filter(([, p]) => !ARCHIVE.test(p) && !IMAGE.test(p));
@@ -1299,8 +1307,11 @@ function planPacks(list) {
     const owner = archives.length === 1 && !others.length ? archives[0] : archives.find((a) => a.name === packName(stemOf(image[1])));
     (owner ? owner.files : others).push(image);
   }
-  out.push(...archives);
-  if (others.length) out.push({ name: looseName(others), files: others });
+  out.push(...from(archives, group));
+  // Les notes et images d'une compilation ne font pas un pack.
+  if (others.length && !(nested && others.every(([, p]) => IMAGE.test(p) || NOTICE.test(p)))) {
+    out.push({ name: looseName(others), files: others, group });
+  }
   return out;
 }
 
@@ -1330,10 +1341,18 @@ function nameNext(name) {
 }
 $('#next-name button').onclick = () => nameNext('');
 
-function addFiles(list) {
+async function addFiles(list, root = '') {
   const options = readOptions();
-  const packs = planPacks(list);
+  const folders = [...new Set([root, ...list.flatMap(([, p]) => p.split('/').slice(0, -1))])].filter(Boolean);
+  // Seul le serveur connaît les genres : il dit quels dossiers ne font que rassembler des packs.
+  const groups = new Set(folders.length ? await api('/api/packs/groups', 'POST', { names: folders }).catch(() => []) : []);
+  const packs = planPacks(list, groups, groups.has(root) ? root : '');
   if (!packs.length) return toast('Aucun fichier à envoyer');
+  // Deux packs du même nom venus de dossiers différents ne doivent pas se confondre.
+  const named = packs.map((pack) => pack.name.toLowerCase());
+  for (const [i, pack] of packs.entries()) {
+    if (pack.group && named.indexOf(named[i]) !== named.lastIndexOf(named[i])) pack.name = `${pack.name} (${pack.group})`.slice(0, 100);
+  }
   // Un pack importé pour répondre à une demande doit être visible de tous.
   const wished = queue.next && packs[0];
   if (wished) { wished.name = queue.next; nameNext(''); }
@@ -1367,13 +1386,14 @@ function paint(item) {
   item.el.replaceChildren(...[
     open
       ? h('input', { value: item.name, maxLength: 100, title: 'Nom du pack, modifiable avant l’envoi', 'aria-label': 'Nom du pack',
-        oninput: (e) => { item.name = e.target.value.trim() || item.auto; }, onblur: () => setTimeout(pump) })
+        oninput: (e) => { item.name = e.target.value.trim() || item.auto; item.plan = null; }, onblur: () => setTimeout(pump) })
       : h('b', { title: item.name }, state === 'done' ? result.name : item.name),
     item.status,
     h('div', { className: 'row' },
       state === 'done' && !uploadOnly && button('Voir', () => openPack(result.id)),
       state === 'done' && pack?.editable && button('Modifier', () => editPack(pack, () => refreshJob(item))),
-      state === 'error' && button('Réessayer', () => { item.state = 'wait'; paint(item); pump(); }),
+      state === 'error' && button('Réessayer', () => again(item)),
+      state === 'done' && (result.present || result.left > 0) && button('Importer quand même', () => { item.force = true; again(item); }),
       (state === 'wait' || state === 'error') && button('Retirer', () => dropJob(item)),
       state === 'send' && button('Annuler', () => dropJob(item))),
     state === 'done' && packPlace(pack),
@@ -1387,7 +1407,7 @@ function tick(item) {
   const what = `${plural(files.length, 'fichier')} · ${fmtSize(size)}`;
   if (item.bar && state === 'send') item.bar.value = item.progress;
   item.status.textContent = {
-    wait: () => `En attente · ${what}`,
+    wait: () => `${item.checking ? 'Comparaison avec le serveur…' : 'En attente'} · ${what}`,
     send: () => item.retry || (item.progress ? `Envoi ${Math.round(item.progress * 100)} % · ${fmtSize(size)}` : `Préparation · ${what}`),
     server: () => 'Décompression et rangement sur le serveur…',
     done: () => [pack?.maker, pack?.genres.join(', '), item.note].filter(Boolean).join(' · '),
@@ -1397,13 +1417,18 @@ function tick(item) {
 
 function showQueue() {
   const count = (...states) => queue.items.filter((i) => states.includes(i.state)).length;
-  const left = count('wait', 'send', 'server'), done = count('done'), failed = count('error');
+  const left = count('wait', 'send', 'server'), failed = count('error');
+  const known = queue.items.filter((i) => i.state === 'done' && (i.result.present || i.result.left > 0)).length;
+  const sent = count('done') - known;
   $('#queue-badge').hidden = !left && !failed;
   $('#queue-badge').textContent = left || '!';
   $('#queue-head').hidden = !queue.items.length;
-  $('#queue-head b').textContent = left ? [`${done} sur ${plural(done + left, 'pack envoyé', 'packs envoyés')}`, failed && plural(failed, 'échec')].filter(Boolean).join(' · ')
-    : [plural(done, 'pack envoyé', 'packs envoyés'), failed && plural(failed, 'échec')].filter(Boolean).join(' · ');
-  $('#queue-head button').hidden = !done;
+  $('#queue-head b').textContent = [
+    left ? `${sent + known} sur ${plural(sent + known + left, 'pack traité', 'packs traités')}` : (sent || !known) && plural(sent, 'pack envoyé', 'packs envoyés'),
+    known && plural(known, 'déjà importé', 'déjà importés'),
+    failed && plural(failed, 'échec'),
+  ].filter(Boolean).join(' · ');
+  $('#queue-head button').hidden = !(sent + known);
 }
 
 function dropJob(item) {
@@ -1417,14 +1442,77 @@ function dropJob(item) {
 $('#queue-head button').onclick = () => queue.items.filter((i) => i.state === 'done').forEach(dropJob);
 
 function pump() {
+  const ready = (i) => i.state === 'wait' && !i.el.contains(document.activeElement);
+  // Les packs sont comparés au serveur sans attendre leur tour : ceux qui y sont déjà sortent aussitôt.
+  for (const item of queue.items) {
+    if (queue.checking >= CHECKING) break;
+    if (ready(item) && !item.plan && !item.checking) checkJob(item);
+  }
   while (queue.running < SENDING) {
     // Deux envois du même nom se feraient concurrence sur la reconnaissance des doublons.
     const busy = new Set(queue.items.filter((i) => i.state === 'send' || i.state === 'server').map((i) => i.name.toLowerCase()));
-    const item = queue.items.find((i) => i.state === 'wait' && !busy.has(i.name.toLowerCase()) && !i.el.contains(document.activeElement));
+    const item = queue.items.find((i) => ready(i) && i.plan && !busy.has(i.name.toLowerCase()));
     if (!item) break;
     sendJob(item);
   }
   showQueue();
+}
+
+function again(item) {
+  item.state = 'wait';
+  item.plan = null;
+  paint(item);
+  pump();
+}
+
+function sendable(item) {
+  const files = item.files.filter(([, path]) => IMPORTABLE.test(path));
+  if (!files.length) throw new Error('Aucun fichier reconnu');
+  if (files.length > 20000) throw new Error('Trop de fichiers pour un seul import.');
+  return files;
+}
+
+function fail(item, e) {
+  item.state = 'error';
+  item.note = e.message;
+  paint(item);
+  if (view !== 'import') toast(`« ${item.name} » : ${e.message}`);
+}
+
+async function finish(item, result) {
+  item.result = result;
+  item.note = importSummary(result);
+  item.state = 'done';
+  // Les autres packs du même nom sont à recomparer à ce qui vient d'arriver.
+  if (!result.present) queue.items.filter((i) => i.state === 'wait' && i.name.toLowerCase() === item.name.toLowerCase()).forEach((i) => (i.plan = null));
+  paint(item);
+  await refreshJob(item).catch(() => {});
+  if (view !== 'import') toast(`« ${item.result.name} » : ${item.note}`);
+}
+
+async function checkJob(item) {
+  queue.checking++;
+  item.checking = true;
+  tick(item);
+  const { name } = item;
+  try {
+    const files = sendable(item).map(([f, path]) => [path, f.size]);
+    const plan = await api('/api/packs/check', 'POST', { name, visibility: item.options.visibility, group: item.group, files });
+    // Renommé ou retiré entre-temps : la réponse ne vaut plus.
+    if (item.state !== 'wait' || item.name !== name) return;
+    item.plan = item.force ? { status: 'new', limit: plan.limit } : plan;
+    if (item.plan.status === 'present') {
+      await finish(item, { ...plan.pack, count: 0, skipped: 0, existing: true, present: true, left: plan.missing });
+      if (view === 'packs') guard(loadPacks)();
+    }
+  } catch (e) {
+    if (item.state === 'wait') fail(item, e);
+  } finally {
+    queue.checking--;
+    item.checking = false;
+    if (item.state === 'wait') tick(item);
+    pump();
+  }
 }
 
 async function sendJob(item) {
@@ -1435,21 +1523,12 @@ async function sendJob(item) {
   try {
     const result = await uploadPack(item);
     if (item.state === 'removed') return;
-    item.result = result;
-    item.note = importSummary(result);
-    await refreshJob(item).catch(() => {});
-    item.state = 'done';
-    paint(item);
-    if (view !== 'import') toast(`« ${result.name} » : ${item.note}`);
+    await finish(item, result);
     if (uploadOnly) return;
     watchScan();
     if (view === 'packs') guard(loadPacks)();
   } catch (e) {
-    if (item.state === 'removed') return;
-    item.state = 'error';
-    item.note = e.message;
-    paint(item);
-    if (view !== 'import') toast(`« ${item.name} » : ${e.message}`);
+    if (item.state !== 'removed') fail(item, e);
   } finally {
     queue.running--;
     pump();
@@ -1466,12 +1545,11 @@ async function refreshJob(item) {
 
 async function uploadPack(item) {
   const { visibility, keep_zip } = item.options;
-  const files = item.files.filter(([, path]) => IMPORTABLE.test(path));
-  if (!files.length) throw new Error('Aucun fichier reconnu');
-  if (files.length > 20000) throw new Error('Trop de fichiers pour un seul import.');
-  const { pack, send, limit } = await api('/api/packs/check', 'POST', { name: item.name, visibility, files: files.map(([f, path]) => [path, f.size]) });
-  if (item.state === 'removed') throw new Error('Annulé');
-  let chosen = pack ? send.map((i) => files[i]) : files;
+  const { status, pack, send, paths, limit } = item.plan;
+  const files = sendable(item);
+  // Pack incomplet sur le serveur : seul ce qui manque part, aux emplacements qu'il indique.
+  let chosen = status === 'partial' ? send.map((i, n) => [files[i][0], paths[n]]) : files;
+  if (!chosen.length) chosen = files;
   const total = chosen.reduce((n, [f]) => n + f.size, 0);
   if (total > limit) throw new Error(`Ce pack fait ${fmtSize(total)} : le serveur accepte ${fmtSize(limit)} au plus (Admin → Réglages → Taille maximale d’un envoi).`);
   let lost = 0;
@@ -1489,8 +1567,10 @@ async function uploadPack(item) {
   data.append('name', item.name);
   data.append('visibility', visibility);
   if (keep_zip) data.append('keep_zip', '1');
-  if (item.name === item.auto && !item.wished) data.append('auto_name', '1');
-  if (pack) data.append('target', pack.id);
+  if (item.name === item.auto && !item.wished && status !== 'partial') data.append('auto_name', '1');
+  if (status === 'partial') data.append('target', pack.id);
+  if (item.force) data.append('force', '1');
+  if (item.group) data.append('group', item.group);
   data.append('stream', item.stream.id);
   data.append('manifest', JSON.stringify(chosen.map(([file, path]) => [path, file.size])));
   item.state = 'server';
@@ -1582,7 +1662,16 @@ function postPack(item, data) {
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
-function importSummary({ name, count, skipped, existing }) {
+function importSummary({ name, count, skipped, existing, present, left, checked, missing }) {
+  if (present || left) {
+    const differ = left ? ` · ${plural(left, 'fichier différent non ajouté', 'fichiers différents non ajoutés')}` : '';
+    return `Déjà importé : « ${name} » est sur le serveur${differ}`;
+  }
+  const disk = missing ? ` · ${plural(missing, 'fichier introuvable', 'fichiers introuvables')} sur le serveur !`
+    : checked ? ` · ${plural(checked, 'fichier vérifié', 'fichiers vérifiés')} sur le serveur` : '';
+  return `${importOutcome({ name, count, skipped, existing })}${disk}`;
+}
+function importOutcome({ name, count, skipped, existing }) {
   if (!existing) return `Pack publié : ${plural(count, 'fichier')}`;
   const added = plural(count, 'fichier ajouté', 'fichiers ajoutés');
   // « skipped » vient du serveur après comparaison des contenus : sans lui, aucun doublon à annoncer.
@@ -1628,9 +1717,10 @@ $('#pick-files').onchange = fromInput;
 $('#pick-folder').onchange = fromInput;
 // La fenêtre de Windows ne laisse choisir qu'un dossier : ici, chacun de ses sous-dossiers, ZIP et RAR fait un pack.
 $('#pick-collection').onchange = (e) => {
+  const root = e.target.files[0]?.webkitRelativePath.split('/')[0];
   const list = [...e.target.files].map((f) => [f, (f.webkitRelativePath || f.name).replace(/^[^/]*\//, '')]);
   e.target.value = '';
-  addFiles(list);
+  addFiles(list, root);
 };
 // Un fichier lâché à côté de la zone ne doit pas remplacer la page.
 for (const type of ['dragover', 'drop']) {

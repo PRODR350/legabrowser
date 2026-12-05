@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS packs(
   owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   visibility TEXT NOT NULL DEFAULT 'shared', created_at INTEGER NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS packs_lib ON packs(name) WHERE source='lib';
+CREATE TABLE IF NOT EXISTS pack_sources(
+  pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(pack_id, name, size));
 CREATE TABLE IF NOT EXISTS samples(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
@@ -182,14 +185,14 @@ fn resort(c: &Connection) -> rusqlite::Result<()> {
 
 /// Déduit le genre des fichiers déjà indexés, d'un pack ou de tous.
 pub fn fill_genres(c: &Connection, pack: Option<i64>) -> rusqlite::Result<()> {
-    let files: Vec<(i64, String, String)> = c
-        .prepare("SELECT s.id,p.name,s.rel_path FROM samples s JOIN packs p ON p.id=s.pack_id WHERE ?1 IS NULL OR p.id=?1")?
-        .query_map([pack], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let files: Vec<(i64, String, String, String)> = c
+        .prepare("SELECT s.id,p.name,s.rel_path,p.genre FROM samples s JOIN packs p ON p.id=s.pack_id WHERE ?1 IS NULL OR p.id=?1")?
+        .query_map([pack], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<_, _>>()?;
     let tx = c.unchecked_transaction()?;
-    for (id, name, rel) in files {
+    for (id, name, rel, typed) in files {
         let inner = rel.split_once('/').map_or(rel.as_str(), |x| x.1);
-        tx.execute("UPDATE samples SET genre=?2 WHERE id=?1", params![id, meta::genre(&name, inner)])?;
+        tx.execute("UPDATE samples SET genre=?2 WHERE id=?1", params![id, meta::sample_genre(&name, &typed, inner)])?;
     }
     tx.commit()
 }

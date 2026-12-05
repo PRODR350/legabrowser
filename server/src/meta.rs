@@ -131,6 +131,41 @@ pub fn genre(pack: &str, inner: &str) -> &'static str {
     inner.rsplit('/').skip(1).find_map(|f| genre_in(f, false)).or_else(|| genre_in(pack, true)).unwrap_or("")
 }
 
+/// Premier genre cité par un nom de pack, de dossier de compilation ou une saisie.
+pub fn named_genre(name: &str) -> Option<&'static str> {
+    genre_in(name, true)
+}
+
+/// Genre d'un fichier : ses noms, sinon le genre donné au pack.
+pub fn sample_genre(pack: &str, typed: &str, inner: &str) -> &'static str {
+    match genre(pack, inner) {
+        "" => named_genre(typed).unwrap_or(""),
+        found => found,
+    }
+}
+
+/// Mots qui, avec un genre, ne nomment toujours pas un pack précis.
+const GROUPING: &str = "compilation compilations compil collection collections bundle bundles packs";
+const FILLER: &str = "pack sample samples sound sounds music kit kits type the de des du mes and";
+
+/// Un nom qui ne désigne qu'un genre ou une compilation, comme « Trap » ou « Packs Tech House ».
+pub fn is_group_name(name: &str) -> bool {
+    let mut words = format!(" {} ", lower_tokens(&name.replace('&', " and ")).join(" "));
+    let mut named = false;
+    for pattern in GENRES.iter().flat_map(|g| g.2.iter()) {
+        let pattern = format!(" {pattern} ");
+        while words.contains(&pattern) {
+            words = words.replacen(&pattern, " ", 1);
+            named = true;
+        }
+    }
+    words.split_whitespace().all(|w| {
+        let grouping = GROUPING.split(' ').any(|g| g == w);
+        named |= grouping;
+        grouping || FILLER.split(' ').any(|f| f == w) || w.chars().all(|c| c.is_ascii_digit())
+    }) && named
+}
+
 pub struct NameMeta {
     pub bpm: Option<f64>,
     pub key: Option<(u8, bool)>,
@@ -470,6 +505,16 @@ mod tests {
         assert_eq!(of("Trap Claps/01.wav").0, "clap");
         assert_eq!(kind_from_duration(3.0, "kick"), "oneshot");
         assert_eq!(kind_from_duration(3.0, "lead"), "loop");
+    }
+
+    #[test]
+    fn compilation_names() {
+        for name in ["Trap", "Packs Tech House", "Drum & Bass Collection", "Compilation 2024"] {
+            assert!(is_group_name(name), "{name}");
+        }
+        for name in ["Trap Essentials", "Neon Drums", "KSHMR Vol 3", "Samples"] {
+            assert!(!is_group_name(name), "{name}");
+        }
     }
 
     #[test]

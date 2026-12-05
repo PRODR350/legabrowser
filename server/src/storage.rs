@@ -41,15 +41,23 @@ pub fn forget_streams(app: &App) {
     }
 }
 
-/// Dossier libre pour un nouveau pack.
+/// Dossier libre pour un nouveau pack : absent, ou sans aucun fichier reconnu (reste d'un ancien).
 pub fn new_dir(library: &Path, name: &str, id: i64) -> PathBuf {
     let stem: String = clean_component(name).unwrap_or_default().chars().take(80).collect();
     let stem = stem.trim_end_matches(['.', ' ']);
     let stem = if stem.is_empty() { format!("pack {id}") } else { stem.to_string() };
     std::iter::once(library.join(&stem))
         .chain((2..).map(|i| library.join(format!("{stem} ({i})"))))
-        .find(|p| !p.exists())
+        .find(|p| is_free(p))
         .unwrap()
+}
+
+pub fn is_free(path: &Path) -> bool {
+    !path.exists()
+        || (path.is_dir()
+            && walkdir::WalkDir::new(path)
+                .into_iter()
+                .all(|e| e.is_ok_and(|e| !e.file_type().is_file() || !crate::scan::is_indexed(e.path()))))
 }
 
 /// Dossiers des packs importés : l'analyse du dossier principal les laisse de côté.
@@ -159,7 +167,7 @@ pub fn startup(app: &App) {
 // L'original n'est effacé qu'une fois la copie complète et notée dans la base.
 fn relocate(app: &App, id: i64, old: &Path, waiting: &Path, dest: &Path) -> anyhow::Result<()> {
     copy_tree(old, waiting)?;
-    std::fs::rename(waiting, dest)?;
+    move_path(waiting, dest)?;
     let kept = dest.to_string_lossy().into_owned();
     app.db.lock().unwrap().execute("UPDATE packs SET dir=?2 WHERE id=?1", params![id, kept])?;
     std::fs::remove_dir_all(old)?;
