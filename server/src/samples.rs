@@ -53,6 +53,32 @@ pub struct AudioQuery {
     /// Version du fichier dans l'adresse (sa taille) : la réponse peut alors rester en cache.
     #[serde(default)]
     v: Option<String>,
+    /// Le navigateur n'a pas su lire le fichier : il en faut une version convertie.
+    #[serde(default)]
+    repair: Option<String>,
+}
+
+fn playable(app: &Shared, id: i64) -> Res<i64> {
+    Ok(app.db.lock().unwrap().query_row("SELECT playable FROM samples WHERE id=?1", [id], |r| r.get(0))?)
+}
+
+async fn copy_of(app: &Shared, id: i64, size: i64, src: PathBuf) -> Res<PathBuf> {
+    if !src.is_file() {
+        return Err(not_found());
+    }
+    let dir = app.cfg.data_dir.join("preview");
+    tokio::task::spawn_blocking(move || analyze::playable_copy(&dir, id, size, &src))
+        .await?
+        .map_err(|e| bad(format!("Aucun son lisible dans ce fichier ({e})")))
+}
+
+/// Fichier à remettre : l'original, ou sa copie réparée quand il est illisible.
+async fn delivered(app: &Shared, s: &search::Sample, path: PathBuf) -> Res<(PathBuf, String)> {
+    if s.family != "audio" || playable(app, s.id)? != 2 {
+        return Ok((path, s.filename.clone()));
+    }
+    let stem = s.filename.rsplit_once('.').map_or(s.filename.as_str(), |x| x.0);
+    Ok((copy_of(app, s.id, s.size, path).await?, format!("{stem}.wav")))
 }
 
 pub async fn audio(
@@ -67,19 +93,12 @@ pub async fn audio(
     if s.family != "audio" {
         return Err(not_found());
     }
-    if q.preview.is_some() && analyze::needs_conversion(&path) {
-        let cache = app.cfg.data_dir.join("preview").join(format!("{id}-{}.wav", s.size));
-        if !cache.is_file() {
-            let tmp = cache.with_extension(format!("{}.part", &random_token()[..8]));
-            let (src, dst, done) = (path.clone(), tmp.clone(), cache.clone());
-            tokio::task::spawn_blocking(move || {
-                analyze::to_wav(&src, &dst)?;
-                std::fs::rename(&dst, &done)?;
-                anyhow::Ok(())
-            })
-            .await??;
-        }
-        path = cache;
+    let state = playable(&app, id)?;
+    if q.repair.is_some() && state == 0 {
+        path = copy_of(&app, id, s.size, path).await?;
+        app.db.lock().unwrap().execute("UPDATE samples SET playable=1 WHERE id=?1", [id])?;
+    } else if state == 2 || (q.preview.is_some() && (state == 1 || analyze::needs_conversion(&path))) {
+        path = copy_of(&app, id, s.size, path).await?;
     }
     let mut r = serve(path, req).await?;
     if q.v.is_some() && r.status().is_success() {
@@ -143,22 +162,32 @@ pub async fn download(
         count_download(&app, id)?;
         note_download(&app, &user, &s.filename);
     }
+    let (path, filename) = delivered(&app, &s, path).await?;
     let mut r = serve(path, req).await?;
-    r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&s.filename));
+    r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&filename));
     Ok(r)
 }
 
 /// Lien temporaire utilisé par l'application de bureau, qui n'a pas le cookie de session.
 pub async fn ticket(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<serde_json::Value>> {
     user.need("download")?;
-    let (_, s) = locate(&app, &user, id)?;
+    let (path, s) = locate(&app, &user, id)?;
+    let (mut filename, mut root, mut rel, mut size) = (s.filename.clone(), s.root.clone(), s.rel_path.clone(), s.size);
+    let (copy, served) = delivered(&app, &s, path.clone()).await?;
+    if copy != path {
+        // L'application Windows doit chercher la copie réparée, pas l'original du dossier lié.
+        rel = format!("{}{served}", rel.strip_suffix(&filename).unwrap_or(""));
+        size = std::fs::metadata(&copy)?.len() as _;
+        filename = served;
+        root = "up".into();
+    }
     let token = random_token();
     let mut t = app.tickets.lock().unwrap();
     t.retain(|_, v| v.1 > now());
     t.insert(token.clone(), (id, now() + TICKET_SECONDS, user));
     Ok(Json(serde_json::json!({
-        "id": id, "ticket": token, "filename": s.filename, "root": s.root,
-        "rel_path": s.rel_path, "pack": s.pack, "size": s.size,
+        "id": id, "ticket": token, "filename": filename, "root": root,
+        "rel_path": rel, "pack": s.pack, "size": size,
     })))
 }
 
@@ -175,8 +204,9 @@ pub async fn redeem(State(app): State<Shared>, Path(token): Path<String>, req: R
     let (path, s) = locate(&app, &user, id)?;
     count_download(&app, id)?;
     note_download(&app, &user, &s.filename);
+    let (path, filename) = delivered(&app, &s, path).await?;
     let mut r = serve(path, req).await?;
-    r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&s.filename));
+    r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&filename));
     Ok(r)
 }
 

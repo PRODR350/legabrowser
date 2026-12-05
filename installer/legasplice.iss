@@ -60,12 +60,20 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\LegaBrowser.exe"; Parameters: "--install-fl"; StatusMsg: "Installation de l'onglet FL Studio..."; Flags: runhidden waituntilterminated; Tasks: fltab
 Filename: "{app}\LegaBrowser.exe"; Parameters: "--sync"; Flags: nowait; Tasks: fltab\sync
 Filename: "{app}\LegaBrowser.exe"; Description: "{cm:LaunchProgram,LegaBrowser}"; Flags: nowait postinstall skipifsilent
+; Mise à jour lancée par l'application : elle la rouvre comme elle était.
+Filename: "{app}\LegaBrowser.exe"; Flags: nowait; Check: Updating('show')
+Filename: "{app}\LegaBrowser.exe"; Parameters: "--hidden"; Flags: nowait; Check: Updating('hidden')
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM LegaBrowser.exe /IM ""LegaBrowser Upload.exe"""; Flags: runhidden; RunOnceId: "StopLegaBrowser"
 Filename: "{app}\LegaBrowser.exe"; Parameters: "--uninstall-fl"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFlTab"
 
 [Code]
+function Updating(Mode: String): Boolean;
+begin
+  Result := ExpandConstant('{param:update|}') = Mode;
+end;
+
 // FL Studio réécrit ses onglets et ses « External tools » en se fermant, et verrouille un plugin chargé.
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin

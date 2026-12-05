@@ -21,6 +21,26 @@ pub fn staging(app: &App) -> Res<PathBuf> {
     Ok(library.join(WAITING).join(random_token()))
 }
 
+/// Envoi reçu par morceaux : un fichier d'attente par compte et par envoi.
+pub fn stream(app: &App, user: i64, upload: &str) -> Res<PathBuf> {
+    if upload.len() != 32 || !upload.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("Envoi invalide"));
+    }
+    Ok(staging(app)?.with_file_name(format!("flux-{user}-{upload}")))
+}
+
+/// Efface les envois par morceaux abandonnés depuis deux jours.
+pub fn forget_streams(app: &App) {
+    let Ok(entries) = std::fs::read_dir(app.library_dir().join(WAITING)) else { return };
+    for entry in entries.filter_map(Result::ok) {
+        let stale = entry.file_name().to_string_lossy().starts_with("flux-")
+            && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 172_800));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Dossier libre pour un nouveau pack.
 pub fn new_dir(library: &Path, name: &str, id: i64) -> PathBuf {
     let stem: String = clean_component(name).unwrap_or_default().chars().take(80).collect();

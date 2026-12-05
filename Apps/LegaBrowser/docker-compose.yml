@@ -11,7 +11,7 @@ services:
         protocol: tcp
     environment:
       - LS_ALLOW_REGISTRATION=true
-      - LS_MAX_UPLOAD_MB=2048
+      - LS_MAX_UPLOAD_MB=20480
       - LS_SECURE_COOKIE=false
     volumes:
       - type: bind

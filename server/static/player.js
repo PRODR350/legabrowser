@@ -42,9 +42,8 @@ const Sounds = (() => {
     }
     e = { buffer: null, bytes: 0, stretched: null, abort: new AbortController() };
     audioOut();
-    e.done = fetch(key, { signal: e.abort.signal, priority: background ? 'low' : 'high' })
-      .then((r) => { if (!r.ok) throw new Error(`Erreur ${r.status}`); return r.arrayBuffer(); })
-      .then((data) => context.decodeAudioData(data))
+    const options = { signal: e.abort.signal, priority: background ? 'low' : 'high' };
+    e.done = readSound(context, key, options)
       .then((buffer) => {
         e.buffer = buffer;
         e.bytes = buffer.length * buffer.numberOfChannels * 4;
@@ -257,7 +256,15 @@ const Sounds = (() => {
       clearInterval(timer);
       if (!buffered) timer = setInterval(watch, 15);
     });
-    media.addEventListener('error', release);
+    media.addEventListener('error', () => {
+      // Format refusé par la balise audio : le serveur en prépare une version qu'elle lira.
+      if (sample && [3, 4].includes(media.error?.code) && media.src.endsWith('/audio?preview=1')) {
+        media.src = `${plain(sample)}&repair=1`;
+        if (!buffered && started) media.play().catch(() => {});
+        return;
+      }
+      release();
+    });
     for (const type of ['play', 'pause', 'ended']) {
       media.addEventListener(type, () => {
         if (buffered) return;

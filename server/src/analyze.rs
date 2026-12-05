@@ -4,7 +4,10 @@ use anyhow::{anyhow, Result};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
@@ -92,13 +95,65 @@ fn embedded_ogg(path: &Path) -> Option<Slice> {
     None
 }
 
+fn extension(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+}
+
+/// Formats rares : on remet leur copie WAV, que les logiciels de musique ouvrent.
+pub fn rare(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "aifc" | "aac" | "opus" | "wma" | "caf" | "w64")
+}
+
 /// Formats que le navigateur ne sait pas lire tels quels.
 pub fn needs_conversion(path: &Path) -> bool {
-    let aiff = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("aif") || e.eq_ignore_ascii_case("aiff"));
-    aiff || embedded_ogg(path).is_some()
+    match extension(path).as_str() {
+        "aif" | "aiff" => true,
+        "wav" => !browser_wav(path).unwrap_or(true),
+        _ => false,
+    }
+}
+
+/// `None` : l'en-tête ne se lit pas comme un WAV, le navigateur reconnaîtra peut-être le contenu.
+fn browser_wav(path: &Path) -> Option<bool> {
+    let mut file = File::open(path).ok()?;
+    let total = file.metadata().ok()?.len();
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head).ok()?;
+    if &head[..4] == b"RF64" || &head[..4] == b"BW64" {
+        return Some(false);
+    }
+    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
+        return None;
+    }
+    let (mut at, mut format) = (12u64, false);
+    while at + 8 <= total {
+        let mut chunk = [0u8; 8];
+        file.seek(SeekFrom::Start(at)).ok()?;
+        file.read_exact(&mut chunk).ok()?;
+        let size = u64::from(u32::from_le_bytes(chunk[4..].try_into().ok()?));
+        let mut body = [0u8; 26];
+        let n = file.read(&mut body).ok()?;
+        match &chunk[..4] {
+            b"fmt " if n >= 16 => {
+                let word = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
+                // Le format « extensible » écrit le véritable codec plus loin.
+                let codec = if word(0) == 0xFFFE && n >= 26 { word(24) } else { word(0) };
+                format = match codec {
+                    1 => [8, 16, 24, 32].contains(&word(14)),
+                    3 => word(14) == 32,
+                    6 | 7 => true,
+                    _ => false,
+                };
+                if !format {
+                    return Some(false);
+                }
+            }
+            b"data" => return Some(format && size > 0 && !body.starts_with(b"OggS")),
+            _ => {}
+        }
+        at += 8 + size + (size & 1);
+    }
+    Some(false)
 }
 
 fn open(path: &Path) -> Result<symphonia::core::probe::ProbeResult> {
@@ -201,6 +256,78 @@ pub fn decode(path: &Path) -> Result<Decoded> {
         })
         .collect();
     Ok(Decoded { sample_rate: rate, channels: channels as u32, bit_depth, frames, mono, peaks })
+}
+
+/// Un décodeur qui panique sur un fichier corrompu rend une erreur.
+pub fn decode_safe(path: &Path) -> Result<Decoded> {
+    std::panic::catch_unwind(|| decode(path)).map_err(|_| anyhow!("décodage interrompu"))?
+}
+
+/// Copie WAV lisible partout, gardée dans `dir` et fabriquée au besoin ; l'original n'est pas touché.
+pub fn playable_copy(dir: &Path, id: i64, size: i64, src: &Path) -> Result<PathBuf> {
+    let copy = dir.join(format!("{id}-{size}.wav"));
+    if copy.is_file() {
+        return Ok(copy);
+    }
+    static SERIAL: AtomicUsize = AtomicUsize::new(0);
+    let part = dir.join(format!("{id}-{size}.{}.part", SERIAL.fetch_add(1, SeqCst)));
+    let made = std::panic::catch_unwind(|| to_wav(src, &part))
+        .unwrap_or_else(|_| Err(anyhow!("décodage interrompu")))
+        .or_else(|first| ffmpeg(src, &part).map_err(|e| anyhow!("{first:#} ; {e:#}")))
+        .and_then(|()| Ok(std::fs::rename(&part, &copy)?));
+    if made.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    made.map(|()| copy)
+}
+
+/// Second décodeur, pour les codecs rares et les en-têtes abîmés.
+fn ffmpeg(src: &Path, dst: &Path) -> Result<()> {
+    // Un WAV jamais finalisé annonce une longueur nulle : on la relit alors jusqu'au bout du fichier.
+    let attempts: &[&[&str]] =
+        if extension(src) == "wav" { &[&[], &["-ignore_length", "1"]] } else { &[&[]] };
+    let file = |p: &Path| {
+        let mut s = std::ffi::OsString::from("file:");
+        s.push(p);
+        s
+    };
+    let mut last = anyhow!("ffmpeg indisponible");
+    for extra in attempts {
+        let program = std::env::var_os("LS_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+        let mut child = Command::new(program)
+            .args(["-nostdin", "-v", "error", "-y", "-err_detect", "ignore_err"])
+            // Un fichier déposé ne doit faire lire ni le réseau ni une liste d'autres fichiers.
+            .args(["-protocol_whitelist", "file"])
+            .args(["-format_whitelist", "wav,w64,aiff,caf,au,mp3,flac,ogg,mov,aac,matroska,asf"])
+            .args(*extra)
+            .arg("-i")
+            .arg(file(src))
+            .args(["-map", "0:a:0", "-t", "1800", "-c:a", "pcm_s16le", "-f", "wav"])
+            .arg(file(dst))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| anyhow!("ffmpeg indisponible : {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        // 100 octets : un en-tête seul ne contient aucun son.
+        if status.is_some_and(|s| s.success()) && std::fs::metadata(dst).is_ok_and(|m| m.len() > 100) {
+            return Ok(());
+        }
+        last = anyhow!("aucun son récupérable dans le fichier");
+    }
+    Err(last)
 }
 
 /// Convertit en WAV 16 bits pour la pré-écoute.

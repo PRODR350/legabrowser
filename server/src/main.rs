@@ -197,6 +197,7 @@ fn router(app: Shared) -> Router {
         .route("/api/home", get(home::get))
         .route("/api/packs", get(packs::list).post(packs::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/packs/check", post(packs::check).layer(DefaultBodyLimit::max(16 << 20)))
+        .route("/api/packs/parts/{upload}", put(packs::part).layer(DefaultBodyLimit::max(packs::CHUNK + 1024)))
         .route("/api/packs/{id}", patch(packs::edit).delete(packs::delete))
         .route("/api/packs/{id}/zip", get(packs::zip_pack))
         .route("/api/packs/{id}/cover", get(packs::cover))
@@ -221,7 +222,7 @@ async fn main() -> anyhow::Result<()> {
         data_dir: std::path::absolute(env("LS_DATA_DIR", "data"))?,
         allow_registration: env("LS_ALLOW_REGISTRATION", "true") != "false",
         secure_cookie: env("LS_SECURE_COOKIE", "false") == "true",
-        max_upload: env("LS_MAX_UPLOAD_MB", "2048").parse::<u64>()?.saturating_mul(1024 * 1024),
+        max_upload: env("LS_MAX_UPLOAD_MB", "20480").parse::<u64>()?.saturating_mul(1024 * 1024),
         ignore_ip_rules: env("LS_IGNORE_IP_RULES", "") == "1",
     };
     let _ = std::fs::remove_dir_all(cfg.data_dir.join("tmp"));

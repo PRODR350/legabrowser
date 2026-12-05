@@ -1,35 +1,53 @@
 //! Métadonnées déduites du nom de fichier et de l'arborescence.
 
-pub const AUDIO_EXT: [&str; 7] = ["wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a"];
+pub const AUDIO_EXT: [&str; 13] =
+    ["wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "aifc", "aac", "opus", "wma", "caf", "w64"];
 
 pub const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-const CATEGORIES: &[(&str, &[&str])] = &[
-    ("808", &["808", "808s"]),
-    ("kick", &["kick", "kicks", "kik", "bd", "bassdrum"]),
-    ("snare", &["snare", "snares", "snr", "rim", "rimshot"]),
-    ("clap", &["clap", "claps", "snap", "snaps"]),
-    ("hat", &["hat", "hats", "hihat", "hihats", "hh", "openhat", "closedhat"]),
-    ("cymbal", &["cymbal", "cymbals", "crash", "ride", "splash"]),
-    ("tom", &["tom", "toms"]),
-    ("perc", &["perc", "percs", "percussion", "shaker", "conga", "bongo", "tambourine"]),
-    ("drums", &["drum", "drums", "break", "breaks", "breakbeat", "top", "tops", "groove"]),
-    ("bass", &["bass", "basses", "sub", "reese"]),
-    ("vocal", &["vocal", "vocals", "vox", "voice", "acapella", "adlib", "chant"]),
-    ("fx", &["fx", "sfx", "riser", "impact", "sweep", "downlifter", "uplifter", "transition", "effect", "effects"]),
-    ("pad", &["pad", "pads"]),
-    ("lead", &["lead", "leads"]),
-    ("pluck", &["pluck", "plucks"]),
-    ("arp", &["arp", "arps", "arpeggio"]),
-    ("chord", &["chord", "chords", "stab", "stabs"]),
-    ("keys", &["keys", "piano", "rhodes", "organ", "epiano"]),
-    ("guitar", &["guitar", "guitars", "gtr"]),
-    ("strings", &["strings", "violin", "cello", "viola"]),
-    ("brass", &["brass", "horn", "horns", "sax", "trumpet", "flute"]),
-    ("synth", &["synth", "synths"]),
-    ("ambience", &["ambience", "ambient", "atmos", "atmosphere", "texture", "drone", "foley"]),
-    ("melody", &["melody", "melodies", "melodic", "melo"]),
+/// (catégorie, priorité quand un même nom en cite plusieurs, mots reconnus)
+const CATEGORIES: &[(&str, u8, &[&str])] = &[
+    ("808", 6, &["808", "808s"]),
+    ("kick", 5, &["kick", "kicks", "kik", "kck", "bd", "bassdrum", "kickdrum"]),
+    ("snare", 5, &["snare", "snares", "snr", "rim", "rims", "rimshot", "rimshots"]),
+    ("clap", 5, &["clap", "claps", "clp", "snap", "snaps"]),
+    ("hat", 5, &["hat", "hats", "hihat", "hihats", "hh", "chh", "ohh", "openhat", "openhats", "closedhat", "closedhats"]),
+    ("cymbal", 5, &["cymbal", "cymbals", "cym", "crash", "crashes", "ride", "rides", "splash"]),
+    ("tom", 5, &["tom", "toms"]),
+    ("perc", 5, &["perc", "percs", "prc", "percussion", "percussions", "shaker", "shakers", "shk", "conga", "congas",
+        "bongo", "bongos", "tambourine", "tambourines", "cowbell", "cowbells", "clave", "claves"]),
+    ("drums", 0, &["drum", "drums", "break", "breaks", "breakbeat", "breakbeats", "top", "tops", "groove", "grooves", "fill", "fills"]),
+    ("bass", 4, &["bass", "basses", "sub", "subs", "subbass", "reese"]),
+    ("vocal", 7, &["vocal", "vocals", "voc", "vocs", "vox", "voice", "voices", "acapella", "acappella", "adlib", "adlibs", "chant", "chants"]),
+    ("fx", 3, &["fx", "sfx", "riser", "risers", "rise", "impact", "impacts", "sweep", "sweeps", "downlifter", "downlifters",
+        "uplifter", "uplifters", "transition", "transitions", "effect", "effects", "noise", "whoosh"]),
+    ("pad", 1, &["pad", "pads"]),
+    ("lead", 1, &["lead", "leads"]),
+    ("pluck", 1, &["pluck", "plucks"]),
+    ("arp", 1, &["arp", "arps", "arpeggio", "arpeggios", "arpeggiated"]),
+    ("chord", 1, &["chord", "chords", "stab", "stabs"]),
+    ("keys", 2, &["keys", "piano", "pianos", "rhodes", "organ", "organs", "epiano", "wurli"]),
+    ("guitar", 2, &["guitar", "guitars", "gtr"]),
+    ("strings", 2, &["strings", "string", "violin", "violins", "cello", "viola"]),
+    ("brass", 2, &["brass", "horn", "horns", "sax", "saxophone", "trumpet", "flute", "flutes"]),
+    ("synth", 0, &["synth", "synths"]),
+    ("ambience", 0, &["ambience", "ambiences", "ambient", "atmos", "atmosphere", "atmospheres", "atm", "atmo", "texture",
+        "textures", "drone", "drones", "foley"]),
+    ("melody", 0, &["melody", "melodies", "melodic", "melo", "bell", "bells"]),
 ];
+
+/// Noms de genres dont les mots ne désignent pas un type de son.
+const GENRE_PHRASES: [&[&str]; 6] = [
+    &["drum", "and", "bass"],
+    &["drum", "n", "bass"],
+    &["drum", "bass"],
+    &["bass", "house"],
+    &["future", "bass"],
+    &["melodic", "techno"],
+];
+
+/// Sons frappés : un nom de pack ou un tempo ne suffit pas à en faire des boucles.
+const HITS: [&str; 9] = ["808", "kick", "snare", "clap", "hat", "cymbal", "tom", "perc", "fx"];
 
 pub const DRUM_CATEGORIES: [&str; 8] =
     ["kick", "snare", "clap", "hat", "cymbal", "tom", "perc", "drums"];
@@ -218,15 +236,129 @@ fn find_bpm(toks: &[&str], loop_hint: bool) -> Option<f64> {
     None
 }
 
-fn category_of(toks: &[String]) -> Option<&'static str> {
-    CATEGORIES
-        .iter()
-        .find(|(_, words)| toks.iter().any(|t| words.contains(&t.as_str())))
-        .map(|(name, _)| *name)
-}
-
 fn lower_tokens(s: &str) -> Vec<String> {
     tokens(s).iter().map(|t| t.to_lowercase()).collect()
+}
+
+/// Mots d'un nom, même collés : "KickLoop01" donne kick, loop, 01 ; "808s" reste entier.
+fn words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in tokens(s) {
+        let c: Vec<char> = token.chars().collect();
+        let mut from = 0;
+        for i in 1..=c.len() {
+            let cut = i == c.len()
+                || (c[i - 1].is_lowercase() && c[i].is_uppercase())
+                || (c[i - 1].is_alphabetic() && c[i].is_ascii_digit())
+                || (c[i - 1].is_uppercase() && c[i].is_uppercase() && c.get(i + 1).is_some_and(|n| n.is_lowercase()));
+            if !cut {
+                continue;
+            }
+            let word: String = c[from..i].iter().collect::<String>().to_lowercase();
+            from = i;
+            if let Some(rest) = word.strip_prefix("808").filter(|r| r.len() > 1) {
+                out.push("808".into());
+                push_word(&mut out, rest);
+            } else {
+                push_word(&mut out, &word);
+            }
+        }
+    }
+    for phrase in GENRE_PHRASES {
+        if let Some(at) = out.windows(phrase.len()).position(|w| w.iter().zip(phrase).all(|(a, b)| a == b)) {
+            out.drain(at..at + phrase.len());
+        }
+    }
+    out
+}
+
+/// Sépare "drumloop" ou "oneshot", écrits d'un seul tenant.
+fn push_word(out: &mut Vec<String>, word: &str) {
+    for end in ["loops", "loop", "shots", "shot"] {
+        if let Some(start) = word.strip_suffix(end).filter(|s| s.len() >= 2) {
+            out.push(start.into());
+            out.push(end.into());
+            return;
+        }
+    }
+    out.push(word.into());
+}
+
+fn kind_of(words: &[String]) -> Option<&'static str> {
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    match (has(&["loop", "loops", "looped"]), has(&["shot", "shots", "hit", "hits"])) {
+        (true, false) => Some("loop"),
+        (false, true) => Some("oneshot"),
+        _ => None,
+    }
+}
+
+/// Catégories citées par un nom : (catégorie, priorité), dans l'ordre des mots.
+fn found_in(words: &[String]) -> Vec<(&'static str, u8)> {
+    let mut found: Vec<(&'static str, u8)> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).map_or("", String::as_str);
+        let previous = i.checked_sub(1).map_or("", |p| words[p].as_str());
+        // "bass drum" et "cow bell" désignent un seul instrument.
+        let name = match w.as_str() {
+            "bass" if next == "drum" || next == "drums" => "kick",
+            "drum" | "drums" if previous == "bass" => continue,
+            "bell" | "bells" if previous == "cow" => "perc",
+            _ => match CATEGORIES.iter().find(|c| c.2.contains(&w.as_str())) {
+                Some(c) => c.0,
+                None => continue,
+            },
+        };
+        let rank = CATEGORIES.iter().find(|c| c.0 == name).map_or(0, |c| c.1);
+        found.push((name, rank));
+    }
+    // « 808 Kick » est un kick de TR-808 ; « 808 Bass » reste une 808.
+    if found.iter().any(|f| f.1 == 5) {
+        found.retain(|f| f.0 != "808");
+    }
+    found
+}
+
+fn strongest(found: &[(&'static str, u8)]) -> Option<(&'static str, u8)> {
+    found.iter().copied().max_by_key(|f| f.1)
+}
+
+/// Le nom du fichier prime, puis les dossiers du plus proche au plus lointain, puis le pack.
+fn categorize(own: &[String], folders: &[Vec<String>], pack: &[String]) -> &'static str {
+    let named = found_in(own);
+    let folder = folders.iter().find_map(|f| strongest(&found_in(f)));
+    if let Some(best) = strongest(&named) {
+        if let Some(f) = folder {
+            if named.iter().any(|n| n.0 == f.0) {
+                return f.0;
+            }
+            // Un mot vague dans le nom ("drum", "synth") cède à un dossier précis.
+            if best.1 == 0 && f.1 > 0 {
+                return f.0;
+            }
+        }
+        return best.0;
+    }
+    if let Some(f) = folder {
+        return f.0;
+    }
+    let mut guess: Vec<&str> = found_in(pack).iter().map(|f| f.0).collect();
+    guess.dedup();
+    match guess[..] {
+        [one] if !["melody", "ambience", "synth"].contains(&one) => one,
+        _ => "autre",
+    }
+}
+
+/// Un fichier dont le nom ne dit rien : long, c'est une boucle, sauf pour les sons qui résonnent.
+pub fn kind_from_duration(duration: f64, category: &str) -> &'static str {
+    let rings = ["808", "kick", "snare", "clap", "tom", "cymbal", "fx", "ambience"].contains(&category);
+    if duration >= 2.5 && !rings { "loop" } else { "oneshot" }
+}
+
+/// Chemin soumis à `parse` : le vrai nom du pack à la place du premier niveau.
+pub fn sorting_path(pack: &str, rel: &str) -> String {
+    format!("{}/{}", pack.replace('/', " "), rel.split_once('/').map_or(rel, |x| x.1))
 }
 
 pub fn parse(rel_path: &str) -> NameMeta {
@@ -234,24 +366,21 @@ pub fn parse(rel_path: &str) -> NameMeta {
     let file = parts.pop().unwrap_or("");
     let stem = file.rsplit_once('.').map(|x| x.0).unwrap_or(file);
     let toks = tokens(stem);
-    let all: Vec<String> = lower_tokens(rel_path);
+    let pack = parts.first().map(|p| words(p)).unwrap_or_default();
+    let mut own = words(stem);
+    // Beaucoup de fichiers répètent le nom du pack : ses mots ne décrivent pas le son.
+    if !pack.is_empty() && own.len() > pack.len() && own.starts_with(&pack) {
+        own.drain(..pack.len());
+    }
+    // Le dossier racine d'un import porte souvent le nom du pack : il ne range rien.
+    let folders: Vec<Vec<String>> = parts.iter().skip(1).rev().map(|p| words(p)).filter(|w| *w != pack).collect();
+    let category = categorize(&own, &folders, &pack);
 
-    let has = |words: &[&str]| all.iter().any(|t| words.contains(&t.as_str()));
-    let kind = if has(&["oneshot", "oneshots", "shot", "shots", "hit", "hits"]) {
-        Some("oneshot")
-    } else if has(&["loop", "loops"]) {
-        Some("loop")
-    } else {
-        None
-    };
+    let named = std::iter::once(&own).chain(&folders).find_map(|w| kind_of(w));
     let key = find_key(&toks);
-    let bpm = find_bpm(&toks, kind == Some("loop") || key.is_some());
-    let kind = kind.or(bpm.map(|_| "loop"));
-
-    // Le nom du fichier prime, puis les dossiers du plus proche au plus lointain.
-    let category = category_of(&lower_tokens(stem))
-        .or_else(|| parts.iter().rev().find_map(|p| category_of(&lower_tokens(p))))
-        .unwrap_or("autre");
+    let bpm = find_bpm(&toks, named == Some("loop") || key.is_some());
+    let hit = HITS.contains(&category);
+    let kind = named.or_else(|| if hit { None } else { bpm.map(|_| "loop").or_else(|| kind_of(&pack)) });
 
     let mut tags: Vec<String> = Vec::new();
     for p in parts.iter().skip(1) {
@@ -307,6 +436,40 @@ mod tests {
         let k = parse("Drums/Kicks/Kick 01.wav");
         assert_eq!((k.bpm, k.key, k.category), (None, None, "kick"));
         assert_eq!(parse("x/I am here.wav").key, None);
+    }
+
+    #[test]
+    fn sorting() {
+        let of = |p: &str| {
+            let m = parse(p);
+            (m.category, m.kind)
+        };
+        // Le nom du pack ne transforme pas tout en boucles.
+        assert_eq!(of("Loop Test/Kicks/Kick Test.wav"), ("kick", None));
+        assert_eq!(of("Loop Test/808/808 Sub.wav"), ("808", None));
+        assert_eq!(of("Loop Test/Loop Test/Kicks/Kick Test.wav"), ("kick", None));
+        assert_eq!(of("Bass House/Bass House/x/Atom 1.wav").0, "autre");
+        assert_eq!(of("Loop Test/Lead/Lead Loop 140bpm Am.wav"), ("lead", Some("loop")));
+        assert_eq!(of("Kit/One Shots/KickHard01.wav"), ("kick", Some("oneshot")));
+        assert_eq!(of("Kit/Loops/TopLoop_03.wav"), ("drums", Some("loop")));
+        assert_eq!(of("Kit/Drum Loops/drumloop12.wav"), ("drums", Some("loop")));
+        assert_eq!(of("Kit/One Shots/Snare Loop.wav"), ("snare", Some("loop")));
+        assert_eq!(of("Kit/Kicks/Drum_01.wav").0, "kick");
+        assert_eq!(of("Kit/Leads/Synth 01.wav").0, "lead");
+        assert_eq!(of("Kit/x/Synth Bass 2.wav").0, "bass");
+        assert_eq!(of("Kit/x/Piano Chords.wav").0, "keys");
+        assert_eq!(of("Kit/x/Vocal Chop FX.wav").0, "vocal");
+        assert_eq!(of("Kit/x/TR808 Kick.wav").0, "kick");
+        assert_eq!(of("Kit/x/808Bass_Dm.wav").0, "808");
+        assert_eq!(of("Kit/x/Bass Drum 4.wav").0, "kick");
+        assert_eq!(of("Kit/x/CowBell.wav").0, "perc");
+        assert_eq!(of("Kit/x/HiHatOpen.wav").0, "hat");
+        assert_eq!(of("Drum & Bass Vol 1/x/Atom 1.wav").0, "autre");
+        assert_eq!(of("Future Bass/x/Atom 1.wav").0, "autre");
+        assert_eq!(of("Dark Lead Pack/Dark Lead Pack Kick 1.wav").0, "kick");
+        assert_eq!(of("Trap Claps/01.wav").0, "clap");
+        assert_eq!(kind_from_duration(3.0, "kick"), "oneshot");
+        assert_eq!(kind_from_duration(3.0, "lead"), "loop");
     }
 
     #[test]

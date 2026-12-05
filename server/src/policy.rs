@@ -406,6 +406,7 @@ pub fn purge(app: &Shared) -> Res<()> {
         c.execute("DELETE FROM sessions WHERE expires<=?1", [now()])?;
         c.execute("DELETE FROM audit WHERE at<?1", [now() - i64::from(audit_days) * 86_400])?;
     }
+    crate::storage::forget_streams(app);
     if preview_days > 0 {
         let max = Duration::from_secs(u64::from(preview_days) * 86_400);
         for entry in std::fs::read_dir(app.cfg.data_dir.join("preview"))?.filter_map(Result::ok) {

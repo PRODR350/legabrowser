@@ -5,6 +5,7 @@ mod files;
 mod fl;
 mod shell;
 mod sync;
+mod update;
 
 use files::{Config, RemoteFile};
 use serde::Deserialize;
@@ -41,6 +42,10 @@ enum UserEvent {
     Shell(shell::Action),
     /// Le serveur injoignable au lancement (démarrage avec Windows) répond désormais.
     Reconnect,
+    /// Une version plus récente est téléchargée.
+    Update(update::Ready),
+    /// Réponse de la page : `true` si rien n'est en cours.
+    Idle(bool),
 }
 
 /// Fond de l'interface (--bg), peint avant que la page soit là.
@@ -169,6 +174,18 @@ fn hide(window: &Window, webview: &wry::WebView, shell: &mut Option<shell::Shell
     }
 }
 
+/// Demande à la page si un envoi, une lecture ou un rythme est en cours.
+fn ask_idle(webview: &wry::WebView, proxy: &EventLoopProxy<UserEvent>) {
+    let proxy = proxy.clone();
+    let _ = webview.evaluate_script_with_callback("Boolean(window.LS_busy && window.LS_busy())", move |busy| {
+        let _ = proxy.send_event(UserEvent::Idle(busy == "false"));
+    });
+}
+
+fn offer_update(webview: &wry::WebView, ready: &update::Ready) {
+    let _ = webview.evaluate_script(&format!("window.LS_update && window.LS_update({})", serde_json::json!(ready.version)));
+}
+
 /// État des boutons de la barre de titre et du panneau de réglages.
 fn shell_state(webview: &wry::WebView, shell: &Option<shell::Shell>) {
     let Some(shell) = shell else { return };
@@ -203,6 +220,13 @@ fn main() -> anyhow::Result<()> {
     if !upload && given.is_none() {
         let wake = proxy.clone();
         if !shell::claim_instance(move || drop(wake.send_event(UserEvent::Shell(shell::Action::Reveal)))) {
+            return Ok(());
+        }
+    }
+    let current = update::current().filter(|_| !upload);
+    if let Some(ready) = current.and_then(update::pending) {
+        let then = if flag("--hidden") { update::Then::Hide } else { update::Then::Show };
+        if update::install(&ready, then).is_ok() {
             return Ok(());
         }
     }
@@ -296,6 +320,20 @@ fn main() -> anyhow::Result<()> {
         Ok(Some(UserEvent::Show))
     });
 
+    if let Some(current) = current {
+        let proxy = proxy.clone();
+        std::thread::spawn(move || loop {
+            match update::fetch(current) {
+                Ok(Some(ready)) => drop(proxy.send_event(UserEvent::Update(ready))),
+                Ok(None) => {}
+                Err(e) => eprintln!("mise à jour : {e:#}"),
+            }
+            std::thread::sleep(update::PERIOD);
+        });
+    }
+    let mut ready: Option<update::Ready> = None;
+    let started = std::time::Instant::now();
+
     let notify = move |webview: &wry::WebView, value: serde_json::Value| {
         let _ = webview.evaluate_script(&format!("window.LS_native && window.LS_native({value})"));
     };
@@ -311,6 +349,9 @@ fn main() -> anyhow::Result<()> {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if shell.as_ref().is_some_and(shell::Shell::closes_to_tray) {
                     hide(&window, &webview, &mut shell);
+                    if ready.is_some() {
+                        ask_idle(&webview, &proxy);
+                    }
                 } else {
                     *flow = ControlFlow::Exit;
                 }
@@ -318,6 +359,9 @@ fn main() -> anyhow::Result<()> {
             Event::LoopDestroyed => {
                 if let Some(shell) = &mut shell {
                     shell.quit(&window);
+                }
+                if let Some(ready) = ready.take().filter(|r| !update::tried(r)) {
+                    let _ = update::install(&ready, update::Then::Quit);
                 }
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } if window.is_maximized() != maximized => {
@@ -332,6 +376,36 @@ fn main() -> anyhow::Result<()> {
                 }
                 frame(&webview, maximized);
                 shell_state(&webview, &shell);
+                if let Some(ready) = &ready {
+                    offer_update(&webview, ready);
+                }
+            }
+            Event::UserEvent(UserEvent::Update(found)) => {
+                ready = Some(found);
+                ask_idle(&webview, &proxy);
+            }
+            // Installée d'office si personne ne s'en sert : fenêtre rangée ou tout juste ouverte.
+            Event::UserEvent(UserEvent::Idle(idle)) => {
+                let Some(found) = &ready else { return };
+                let hidden = !window.is_visible() || window.is_minimized();
+                let fresh = started.elapsed() < std::time::Duration::from_secs(90);
+                let then = if hidden { update::Then::Hide } else { update::Then::Show };
+                if idle && (hidden || fresh) && !update::tried(found) && update::install(found, then).is_ok() {
+                    ready = None;
+                    *flow = ControlFlow::Exit;
+                } else {
+                    offer_update(&webview, found);
+                }
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd == "win:update" => {
+                let Some(found) = &ready else { return };
+                match update::install(found, update::Then::Show) {
+                    Ok(()) => {
+                        ready = None;
+                        *flow = ControlFlow::Exit;
+                    }
+                    Err(e) => drop(proxy.send_event(UserEvent::Toast(format!("Mise à jour : {e:#}")))),
+                }
             }
             Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd == "win:pin" || msg.cmd == "win:mini" => {
                 let action = if msg.cmd == "win:pin" { shell::Action::Pin } else { shell::Action::Mini };
@@ -341,6 +415,9 @@ fn main() -> anyhow::Result<()> {
                 if window_command(&window, &msg.cmd["win:".len()..]) {
                     if shell.as_ref().is_some_and(shell::Shell::closes_to_tray) {
                         hide(&window, &webview, &mut shell);
+                        if ready.is_some() {
+                            ask_idle(&webview, &proxy);
+                        }
                     } else {
                         *flow = ControlFlow::Exit;
                     }
@@ -377,6 +454,9 @@ fn main() -> anyhow::Result<()> {
                 };
                 if !summon {
                     hide(&window, &webview, &mut shell);
+                    if ready.is_some() {
+                        ask_idle(&webview, &proxy);
+                    }
                     return;
                 }
                 pending_show = false;

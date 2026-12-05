@@ -1210,7 +1210,7 @@ function editPack(p, after) {
 /* ---------- import ---------- */
 // Même liste que `server/src/formats.rs` ; le serveur reste juge.
 const IMPORTABLE = new RegExp(`\\.(${[
-  'wav|mp3|flac|ogg|aiff?|m4a',
+  'wav|mp3|flac|ogg|aif[fc]?|m4a|aac|opus|wma|caf|w64',
   'fxp|fxb|vstpreset|fst|aupreset|vital|vitalbank|vitaltable|serumpreset|nmsv|nksfx?|nk[imb]|ens|ism|nrkt|ksd|nfm8|h2p|h4p',
   'syx|sf[23z]|dspreset|dslibrary|exs|ad[gv]|ffp|vpreset|spf2?|sbf|phaseplant|phasebank|multipass|pgtx|prt_omn|mlt_omn',
   'bwpreset|mx(snd|grp|fx|prj)|repatch|pst|helm|nxp|preset',
@@ -1377,7 +1377,7 @@ function tick(item) {
   if (item.bar && state === 'send') item.bar.value = item.progress;
   item.status.textContent = {
     wait: () => `En attente · ${what}`,
-    send: () => (item.progress ? `Envoi ${Math.round(item.progress * 100)} % · ${fmtSize(size)}` : `Préparation · ${what}`),
+    send: () => item.retry || (item.progress ? `Envoi ${Math.round(item.progress * 100)} % · ${fmtSize(size)}` : `Préparation · ${what}`),
     server: () => 'Décompression et rangement sur le serveur…',
     done: () => [pack?.maker, pack?.genres.join(', '), item.note].filter(Boolean).join(' · '),
     error: () => item.note,
@@ -1397,6 +1397,7 @@ function showQueue() {
 
 function dropJob(item) {
   item.state = 'removed';
+  item.abort?.abort();
   item.xhr?.abort();
   item.el.remove();
   queue.items.splice(queue.items.indexOf(item), 1);
@@ -1457,17 +1458,97 @@ async function uploadPack(item) {
   const files = item.files.filter(([, path]) => IMPORTABLE.test(path));
   if (!files.length) throw new Error('Aucun fichier reconnu');
   if (files.length > 20000) throw new Error('Trop de fichiers pour un seul import.');
-  const { pack, send } = await api('/api/packs/check', 'POST', { name: item.name, visibility, files: files.map(([f, path]) => [path, f.size]) });
+  const { pack, send, limit } = await api('/api/packs/check', 'POST', { name: item.name, visibility, files: files.map(([f, path]) => [path, f.size]) });
   if (item.state === 'removed') throw new Error('Annulé');
-  // L'ordre compte : le serveur lit ces champs avant les fichiers.
+  let chosen = pack ? send.map((i) => files[i]) : files;
+  const total = chosen.reduce((n, [f]) => n + f.size, 0);
+  if (total > limit) throw new Error(`Ce pack fait ${fmtSize(total)} : le serveur accepte ${fmtSize(limit)} au plus (Admin → Réglages → Taille maximale d’un envoi).`);
+  let lost = 0;
+  for (;;) {
+    try { await sendStream(item, chosen); break; }
+    catch (e) {
+      if (!e.unreadable) throw e;
+      // Windows refuse parfois un fichier (chemin trop long, droits, modifié) : le reste part sans lui.
+      lost += e.unreadable.size;
+      chosen = chosen.filter((f) => !e.unreadable.has(f));
+      if (!chosen.length) throw new Error('Impossible de lire ces fichiers sur ce PC');
+    }
+  }
   const data = new FormData();
   data.append('name', item.name);
   data.append('visibility', visibility);
   if (keep_zip) data.append('keep_zip', '1');
   if (item.name === item.auto && !item.wished) data.append('auto_name', '1');
   if (pack) data.append('target', pack.id);
-  for (const [file, path] of pack ? send.map((i) => files[i]) : files) data.append('files', file, path);
-  return postPack(item, data);
+  data.append('stream', item.stream.id);
+  data.append('manifest', JSON.stringify(chosen.map(([file, path]) => [path, file.size])));
+  item.state = 'server';
+  paint(item);
+  const result = await postPack(item, data);
+  if (lost) toast(`« ${result.name} » : ${plural(lost, 'fichier illisible sur ce PC ignoré', 'fichiers illisibles sur ce PC ignorés')}`);
+  return result;
+}
+
+const CHUNK = 8 << 20, RETRY_AFTER = [1, 2, 4, 8, 15, 30, 30, 30];
+const randomHex = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** Envoie les fichiers bout à bout, par morceaux : une coupure ne fait renvoyer que le morceau en cours. */
+async function sendStream(item, files) {
+  const blob = new Blob(files.map(([f]) => f));
+  const key = JSON.stringify(files.map(([f, path]) => [path, f.size, f.lastModified]));
+  if (item.stream?.key !== key) item.stream = { key, id: randomHex() };
+  item.abort = new AbortController();
+  // Le premier passage, vide, demande au serveur où reprendre.
+  let at = 0, failures = 0, probing = true;
+  while (probing || at < blob.size) {
+    if (item.state === 'removed') throw new Error('Annulé');
+    let body = new ArrayBuffer(0);
+    if (!probing) {
+      try { body = await blob.slice(at, at + CHUNK).arrayBuffer(); }
+      catch { throw Object.assign(new Error('Fichier illisible sur ce PC'), { unreadable: await unreadable(files, at, at + CHUNK) }); }
+    }
+    let response = null, answer = null;
+    try {
+      response = await fetch(`/api/packs/parts/${item.stream.id}?offset=${at}`, { method: 'PUT', body, signal: item.abort.signal });
+      answer = await response.json().catch(() => null);
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('Annulé');
+    }
+    if (response?.ok && answer) {
+      at = answer.size;
+      probing = false;
+      failures = 0;
+      item.retry = '';
+      item.progress = blob.size ? at / blob.size : 1;
+      tick(item);
+      continue;
+    }
+    // Un refus du serveur est définitif ; une coupure ou un proxy qui flanche se retente.
+    if (response && (response.status <= 500 || response.status === 507) && answer?.error) throw new Error(answer.error);
+    const wait = RETRY_AFTER[failures++];
+    const done = `${Math.round((blob.size ? at / blob.size : 0) * 100)} %`;
+    if (wait === undefined) throw new Error(`Connexion au serveur perdue à ${done}${response ? ` (erreur ${response.status})` : ''}. « Réessayer » reprendra là.`);
+    item.retry = `Connexion coupée à ${done}, nouvel essai dans ${wait} s…`;
+    tick(item);
+    // « Annuler » n'attend pas la fin de la pause.
+    await new Promise((ok) => { setTimeout(ok, wait * 1000); item.abort.signal.addEventListener('abort', ok, { once: true }); });
+  }
+}
+
+/** Les fichiers d'un morceau que le navigateur n'arrive pas à lire. */
+async function unreadable(files, from, to) {
+  const lost = new Set();
+  let start = 0;
+  for (const entry of files) {
+    const end = start + entry[0].size;
+    if (end > from && start < to) {
+      await entry[0].slice(Math.max(0, from - start), to - start).arrayBuffer().catch(() => lost.add(entry));
+    }
+    start = end;
+  }
+  // Rien d'isolé : inutile de recommencer sans fin.
+  if (!lost.size) throw new Error('Lecture des fichiers impossible sur ce PC. Copie le dossier ailleurs puis réessaie.');
+  return lost;
 }
 
 function postPack(item, data) {
@@ -1481,7 +1562,8 @@ function postPack(item, data) {
       let body = {};
       try { body = JSON.parse(xhr.responseText); } catch { /* réponse vide */ }
       if (xhr.status === 200) done(body);
-      else failed(new Error(body.error || 'Échec de l’envoi'));
+      else if (body.error) failed(new Error(body.error));
+      else failed(new Error(xhr.status ? `Échec de l’envoi (erreur ${xhr.status})` : 'Connexion perdue pendant le rangement : regarde dans « Packs » avant de réessayer.'));
     };
     xhr.open('POST', '/api/packs');
     xhr.send(data);
@@ -1498,6 +1580,9 @@ function importSummary({ name, count, skipped, existing }) {
   return count ? `« ${name} » existait déjà : ${added}, ${present}`
     : `« ${name} » existe déjà : rien à ajouter (${present})`;
 }
+
+// L'application Windows ne se met à jour d'elle-même que si rien n'est en cours.
+window.LS_busy = () => beatOn || !audio.paused || queue.items.some((i) => ['wait', 'send', 'server'].includes(i.state));
 
 window.addEventListener('beforeunload', (e) => {
   if (queue.items.some((i) => ['wait', 'send', 'server'].includes(i.state))) e.preventDefault();

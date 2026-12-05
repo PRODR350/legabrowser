@@ -202,11 +202,14 @@
         <label>Swing <input id="beat-swing" type="range" min="0" max="0.6" step="0.01" value="0"></label>
       </div>
       <div class="beat-row">
-        <label>Longueur <select id="beat-size"><option value="1">1 mesure</option><option value="2">2 mesures</option><option value="4">4 mesures</option><option value="8">8 mesures</option></select></label>
-        <div id="beat-tabs" role="group" aria-label="Mesure affichée"></div>
-        <button type="button" id="beat-prev">Copier la mesure précédente</button>
-        <label class="check"><input type="checkbox" id="beat-follow" checked> Suivre la lecture</label>
-        <label class="check"><input type="checkbox" id="beat-one"> Boucler cette mesure</label>
+        <label>Mesures <select id="beat-bars" title="Longueur du motif"></select></label>
+        <button type="button" id="beat-double" title="Doubler les mesures">×2</button>
+        <span id="beat-region" class="dim"></span>
+        <span class="grow"></span>
+        <button type="button" id="beat-zoom-out" title="Dézoomer (Ctrl+molette)">−</button>
+        <button type="button" id="beat-zoom-in" title="Zoomer (Ctrl+molette)">+</button>
+        <button type="button" id="beat-zoom-fit" title="Voir toutes les mesures">Ajuster</button>
+        <button type="button" id="beat-help">Raccourcis</button>
       </div>
       <div id="beat-grid"></div>
       <div class="beat-row"><select id="beat-add" aria-label="Ajouter une piste"></select></div>
@@ -218,7 +221,7 @@
         <button type="button" id="beat-mid">Télécharger le MIDI</button>
         <button type="button" id="beat-saved" class="link" hidden>Voir le fichier</button>
       </div>
-      <p class="dim">Piano roll : clic pour poser une note, glisser pour l’allonger ou la déplacer, clic sur une note pour l’effacer. <kbd>Espace</kbd> : lecture ou arrêt. <kbd>Ctrl</kbd> <kbd>Z</kbd> : annuler. Clic droit sur un son de la bibliothèque › « Mettre dans la boîte à rythmes ».</p>
+      <p class="dim">Boucle wav (lead, voix…) : clique sur le son d’une piste et choisis-la, elle tourne telle quelle. Clic gauche : poser ; clic droit : gommer ; <kbd>Ctrl</kbd> + molette : zoom ; <kbd>Espace</kbd> : lecture ou arrêt ; <kbd>?</kbd> : tous les raccourcis. Clic droit sur un son de la bibliothèque › « Mettre dans la boîte à rythmes ».</p>
     </section>
 
     <section id="view-wanted" hidden>

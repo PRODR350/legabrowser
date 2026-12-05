@@ -135,7 +135,8 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
         &f.rel
     };
     let meta_path = if root == "up" { format!("pack/{meta_path}") } else { meta_path.to_string() };
-    let m = meta::parse(&meta_path);
+    let pack_name: String = c.prepare_cached("SELECT name FROM packs WHERE id=?1")?.query_row([pack], |r| r.get(0))?;
+    let m = meta::parse(&meta::sorting_path(&pack_name, &f.rel));
     let ext = ext.to_ascii_lowercase();
     let family = formats::family(&ext).unwrap_or("audio");
     let kind = m.kind.filter(|_| family == "audio");
@@ -143,7 +144,6 @@ pub fn upsert(c: &Connection, pack: i64, root: &str, f: &Found) -> rusqlite::Res
         "preset" => plugin_list(formats::plugin_from_path(&meta_path, &ext).as_slice()),
         _ => String::new(),
     };
-    let pack_name: String = c.prepare_cached("SELECT name FROM packs WHERE id=?1")?.query_row([pack], |r| r.get(0))?;
     let genre = meta::genre(&pack_name, f.rel.split_once('/').map_or(f.rel.as_str(), |x| x.1));
     let tags = if m.tags.is_empty() { String::new() } else { format!(",{},", m.tags.join(",")) };
     c.execute(
@@ -323,21 +323,36 @@ fn inspect_one(app: &App, id: i64, path: &Path, rel: &str, ext: &str) -> anyhow:
 }
 
 fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
-    let (bpm, key_note, kind, category): (Option<f64>, Option<i64>, Option<String>, String) =
-        app.db.lock().unwrap().query_row(
-            "SELECT bpm,key_note,kind,category FROM samples WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+    type Row = (Option<f64>, Option<i64>, Option<String>, String, i64);
+    let (bpm, key_note, kind, category, size): Row = app.db.lock().unwrap().query_row(
+        "SELECT bpm,key_note,kind,category,size FROM samples WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    let copies = app.cfg.data_dir.join("preview");
+    let (d, playable) = match analyze::decode_safe(path) {
+        Ok(d) if !analyze::rare(path) => {
+            // L'écoute convertie est préparée ici pour partir sans attendre.
+            if analyze::needs_conversion(path) {
+                if let Err(e) = analyze::playable_copy(&copies, id, size, path) {
+                    eprintln!("conversion {} : {e:#}", path.display());
+                }
+            }
+            (d, 0)
+        }
+        // Original illisible : une copie réparée prend sa place, le fichier n'est pas modifié.
+        native => {
+            let copy = analyze::playable_copy(&copies, id, size, path).map_err(|e| match native {
+                Err(first) => anyhow::anyhow!("{first:#} ; réparation impossible : {e:#}"),
+                Ok(_) => e,
+            })?;
+            (analyze::decode_safe(&copy)?, 2)
+        }
+    };
     // Un décodeur qui panique sur un fichier corrompu ne doit pas arrêter le scan.
-    let (d, new_bpm, new_key, new_kind) = std::panic::catch_unwind(|| {
-        let d = analyze::decode(path)?;
+    let (d, new_bpm, new_key, new_kind) = std::panic::catch_unwind(move || {
         let duration = d.frames as f64 / f64::from(d.sample_rate);
-        let new_kind = kind.is_none().then(|| {
-            let long = duration >= 2.5
-                && !["cymbal", "fx", "ambience", "808"].contains(&category.as_str());
-            if long { "loop" } else { "oneshot" }
-        });
+        let new_kind = kind.is_none().then(|| meta::kind_from_duration(duration, &category));
         let is_loop = kind.as_deref().or(new_kind) == Some("loop");
         let new_bpm = (bpm.is_none() && is_loop)
             .then(|| analyze::detect_bpm(&d.mono, d.sample_rate))
@@ -357,7 +372,7 @@ fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
             key_mode=CASE WHEN key_note IS NULL THEN ?9 ELSE key_mode END,
             key_note=COALESCE(key_note,?8),
             kind_src=CASE WHEN kind IS NULL THEN 'audio' ELSE kind_src END,
-            kind=COALESCE(kind,?10)
+            kind=COALESCE(kind,?10), playable=?11
          WHERE id=?1",
         params![
             id,
@@ -369,7 +384,8 @@ fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
             new_bpm,
             new_key.map(|k| k.0),
             new_key.map(|k| if k.1 { "min" } else { "maj" }),
-            new_kind
+            new_kind,
+            playable
         ],
     )?;
     Ok(())

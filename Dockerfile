@@ -9,6 +9,8 @@ COPY desktop desktop
 RUN cargo build --release --locked -p legasplice-server
 
 FROM debian:bookworm-slim
+# ffmpeg répare les samples que le décodeur intégré ne sait pas lire.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 # Le serveur tourne en root pour écrire les packs importés dans /library, quel qu'en soit le propriétaire.
 RUN mkdir -p /data /library
 COPY --from=build /src/target/release/legasplice-server /usr/local/bin/legasplice-server

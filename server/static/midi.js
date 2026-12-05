@@ -254,11 +254,20 @@ function oneShots(category) {
   return lists.get(category);
 }
 
+/** Télécharge et décode un son ; si le navigateur le refuse, demande au serveur une version convertie. */
+function readSound(context, address, options) {
+  const read = (from) => fetch(from, options)
+    .then((r) => { if (!r.ok) throw new Error('Sample illisible'); return r.arrayBuffer(); })
+    .then((data) => context.decodeAudioData(data));
+  return read(address).catch((e) => {
+    if (e.name !== 'EncodingError') throw e;
+    return read(`${address}&repair=1`);
+  });
+}
+
 function loadSample(id) {
   if (!decoded.has(id)) {
-    decoded.set(id, fetch(`/api/samples/${id}/audio?preview=1`)
-      .then((r) => { if (!r.ok) throw new Error('Sample illisible'); return r.arrayBuffer(); })
-      .then((b) => audioContext().decodeAudioData(b))
+    decoded.set(id, readSound(audioContext(), `/api/samples/${id}/audio?preview=1`)
       .catch((e) => { decoded.delete(id); throw e; }));
   }
   return decoded.get(id);

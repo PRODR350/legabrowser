@@ -25,6 +25,8 @@ jobs:
       - name: Construire l'application
         env:
           RUSTFLAGS: -C target-feature=+crt-static
+          # L'application compare cette version à la dernière release pour se mettre à jour.
+          LEGABROWSER_VERSION: ${{ env.TAG }}
         run: cargo build --release --locked -p legasplice-desktop --target x86_64-pc-windows-msvc
 
       - name: Construire le plugin VST3

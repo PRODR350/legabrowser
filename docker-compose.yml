@@ -10,7 +10,7 @@ services:
       - "${LS_HOST:-127.0.0.1}:${LS_PORT:-8787}:8787"
     environment:
       LS_ALLOW_REGISTRATION: ${LS_ALLOW_REGISTRATION:-true}
-      LS_MAX_UPLOAD_MB: ${LS_MAX_UPLOAD_MB:-2048}
+      LS_MAX_UPLOAD_MB: ${LS_MAX_UPLOAD_MB:-20480}
       LS_SECURE_COOKIE: ${LS_SECURE_COOKIE:-false}
     volumes:
       - "${LIBRARY_PATH:-./library}:/library"

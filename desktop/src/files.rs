@@ -11,7 +11,7 @@ use std::time::Duration;
 /// Types que le serveur a le droit de déposer sur ce PC : des données, jamais un exécutable.
 /// À garder aligné avec `server/src/formats.rs`.
 const ALLOWED: &[&str] = &[
-    "wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a",
+    "wav", "mp3", "flac", "ogg", "aif", "aiff", "m4a", "aifc", "aac", "opus", "wma", "caf", "w64",
     "fxp", "fxb", "vstpreset", "fst", "aupreset", "vital", "vitalbank", "vitaltable", "serumpreset",
     "nmsv", "nksf", "nksfx", "nki", "nkm", "nkb", "ens", "ism", "nrkt", "ksd", "nfm8", "h2p", "h4p",
     "syx", "sf2", "sf3", "sfz", "dspreset", "dslibrary", "exs", "adg", "adv", "ffp", "vpreset", "spf",

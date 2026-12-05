@@ -12,7 +12,8 @@ use crate::search::Sql;
 use crate::storage;
 use crate::unpack::{self, Unpacker};
 use crate::Shared;
-use axum::extract::{Multipart, Path, Request, State};
+use axum::body::Bytes;
+use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Json;
@@ -21,9 +22,9 @@ use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, SeekFrom, Write};
 use std::path::{Path as FsPath, PathBuf};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 pub const MAX_ENTRIES: usize = 20_000;
 
@@ -178,6 +179,98 @@ struct Upload {
     visibility: String,
     /// Pack que la vérification préalable a reconnu.
     target: Option<i64>,
+    /// Fichier d'attente d'un envoi par morceaux, effacé une fois publié.
+    stream: Option<PathBuf>,
+}
+
+/// Plus gros morceau accepté d'un envoi découpé.
+pub const CHUNK: usize = 8 << 20;
+
+fn too_large(limit: u64) -> AppError {
+    let message = format!("Envoi trop volumineux : le serveur accepte {} Mo au plus (Admin → Réglages)", limit >> 20);
+    AppError(StatusCode::PAYLOAD_TOO_LARGE, message)
+}
+
+/// Fichiers d'un envoi, rangés dans son dossier d'attente.
+#[derive(Default)]
+struct Intake {
+    files: usize,
+    loose: usize,
+    archives: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Intake {
+    /// Où écrire un fichier reçu ; rien pour un type ignoré.
+    fn place(&mut self, staging: &FsPath, rel: Option<PathBuf>, keep_zip: bool) -> Res<Option<PathBuf>> {
+        let Some(rel) = rel.filter(|r| scan::is_indexed(r) || covers::is_image(r)) else { return Ok(None) };
+        self.files += 1;
+        if self.files > MAX_ENTRIES {
+            return Err(bad("Trop de fichiers"));
+        }
+        let open = !keep_zip && unpack::is_archive(&rel);
+        self.loose += usize::from(!open && !covers::is_image(&rel));
+        // Les archives gardent leur nom : les volumes d'un RAR se retrouvent entre eux.
+        let target = unique(staging.join(if open { "archives" } else { "files" }).join(&rel));
+        std::fs::create_dir_all(target.parent().unwrap())?;
+        if open {
+            self.archives.push((target.clone(), rel));
+        }
+        Ok(Some(target))
+    }
+
+    /// Redécoupe un envoi reçu par morceaux : les fichiers y sont mis bout à bout, dans l'ordre annoncé.
+    fn unstream(&mut self, stream: &FsPath, manifest: &[(String, u64)], staging: &FsPath, keep_zip: bool, limit: u64) -> Res<()> {
+        let total = manifest.iter().fold(0u64, |n, f| n.saturating_add(f.1));
+        if total > limit {
+            return Err(too_large(limit));
+        }
+        let incomplete = || bad("Envoi incomplet : relance-le");
+        let mut source = File::open(stream).map_err(|_| incomplete())?;
+        if source.metadata()?.len() != total {
+            return Err(incomplete());
+        }
+        for (path, size) in manifest {
+            let mut part = (&mut source).take(*size);
+            match self.place(staging, clean_path(path), keep_zip)? {
+                Some(target) => std::io::copy(&mut part, &mut File::create(target)?)?,
+                None => std::io::copy(&mut part, &mut std::io::sink())?,
+            };
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Offset {
+    offset: u64,
+}
+
+/// Reçoit un morceau d'un gros envoi. Un morceau perdu se renvoie ; la réponse dit où reprendre.
+pub async fn part(
+    State(app): State<Shared>,
+    user: User,
+    Path(upload): Path<String>,
+    Query(at): Query<Offset>,
+    body: Bytes,
+) -> Res<Json<serde_json::Value>> {
+    user.need("upload")?;
+    let path = storage::stream(&app, user.id, &upload)?;
+    tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+    let mut file = tokio::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).await?;
+    let mut size = file.metadata().await?.len();
+    if at.offset <= size && !body.is_empty() {
+        let end = at.offset.saturating_add(body.len() as u64);
+        let limit = max_upload(&app);
+        if end > limit {
+            return Err(too_large(limit));
+        }
+        file.set_len(at.offset).await?;
+        file.seek(SeekFrom::Start(at.offset)).await?;
+        file.write_all(&body).await?;
+        file.flush().await?;
+        size = end;
+    }
+    Ok(Json(serde_json::json!({ "size": size })))
 }
 
 pub fn max_upload(app: &Shared) -> u64 {
@@ -187,16 +280,15 @@ pub fn max_upload(app: &Shared) -> u64 {
     }
 }
 
-async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> Res<Upload> {
+async fn receive(app: &Shared, user: i64, multipart: &mut Multipart, staging: &FsPath) -> Res<Upload> {
     let visibility = app.policy().default_visibility.clone();
-    let mut up = Upload { name: String::new(), description: String::new(), genre: String::new(), vendor: String::new(), visibility, target: None };
+    let mut up = Upload { name: String::new(), description: String::new(), genre: String::new(), vendor: String::new(), visibility, target: None, stream: None };
     let limit = max_upload(app);
     let mut total = 0u64;
-    let mut files = 0usize;
+    let mut intake = Intake::default();
     let mut keep_zip = false;
     let mut auto_name = false;
-    let mut archives: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut loose = 0usize;
+    let mut manifest: Vec<(String, u64)> = Vec::new();
     let broken = |_| bad("Envoi interrompu ou invalide");
     while let Some(mut field) = multipart.next_field().await.map_err(broken)? {
         match field.name().unwrap_or("") {
@@ -215,37 +307,23 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
             // Le nom vient du fichier envoyé : le dossier racine d'une archive peut le remplacer.
             "auto_name" => auto_name = field.text().await.map_err(broken)? == "1",
             "target" => up.target = field.text().await.map_err(broken)?.parse().ok(),
+            "stream" => up.stream = Some(storage::stream(app, user, &field.text().await.map_err(broken)?)?),
+            "manifest" => {
+                let typed = field.text().await.map_err(broken)?;
+                manifest = serde_json::from_str(&typed).map_err(|_| bad("Envoi invalide"))?;
+            }
             "files" => {
-                let Some(rel) = field.file_name().and_then(clean_path) else { continue };
-                let open = !keep_zip && unpack::is_archive(&rel);
-                if !scan::is_indexed(&rel) && !covers::is_image(&rel) {
-                    continue;
-                }
-                files += 1;
-                if files > MAX_ENTRIES {
-                    return Err(bad("Trop de fichiers"));
-                }
-                loose += usize::from(!open && !covers::is_image(&rel));
-                let target = if open {
-                    // Sous leur nom : les volumes d'un RAR se retrouvent entre eux.
-                    unique(staging.join("archives").join(&rel))
-                } else {
-                    unique(staging.join("files").join(&rel))
-                };
-                tokio::fs::create_dir_all(target.parent().unwrap()).await?;
+                let rel = field.file_name().and_then(clean_path);
+                let Some(target) = intake.place(staging, rel, keep_zip)? else { continue };
                 let mut out = tokio::fs::File::create(&target).await?;
                 while let Some(chunk) = field.chunk().await.map_err(broken)? {
                     total += chunk.len() as u64;
                     if total > limit {
-                        return Err(AppError(StatusCode::PAYLOAD_TOO_LARGE, "Envoi trop volumineux".into()));
+                        return Err(too_large(limit));
                     }
                     out.write_all(&chunk).await?;
                 }
                 out.flush().await?;
-                drop(out);
-                if open {
-                    archives.push((target, rel));
-                }
             }
             _ => {}
         }
@@ -253,6 +331,14 @@ async fn receive(app: &Shared, multipart: &mut Multipart, staging: &FsPath) -> R
     if up.name.is_empty() {
         return Err(bad("Donne un nom au pack"));
     }
+    if let Some(stream) = up.stream.clone() {
+        let (work, mut taken) = (staging.to_path_buf(), std::mem::take(&mut intake));
+        intake = tokio::task::spawn_blocking(move || {
+            taken.unstream(&stream, &manifest, &work, keep_zip, limit).map(|()| taken)
+        })
+        .await??;
+    }
+    let Intake { loose, archives, .. } = intake;
     if !archives.is_empty() {
         let (work, pack) = (staging.to_path_buf(), up.name.clone());
         let root = tokio::task::spawn_blocking(move || {
@@ -442,11 +528,13 @@ pub async fn upload(State(app): State<Shared>, user: User, origin: Origin, mut m
     let author = (user.id, user.username.clone());
     let staging = storage::staging(&app)?;
     tokio::fs::create_dir_all(staging.join("files")).await?;
-    let result = match receive(&app, &mut multipart, &staging).await {
+    let mut stream = None;
+    let result = match receive(&app, user.id, &mut multipart, &staging).await {
         Ok(mut up) => {
             if !user.can("share") {
                 up.visibility = "private".into();
             }
+            stream = up.stream.take();
             let (app, files) = (app.clone(), staging.join("files"));
             tokio::task::spawn_blocking(move || publish(&app, &user, up, &files)).await.map_err(AppError::from).and_then(|r| r)
         }
@@ -454,6 +542,10 @@ pub async fn upload(State(app): State<Shared>, user: User, origin: Origin, mut m
     };
     let _ = tokio::fs::remove_dir_all(&staging).await;
     let published = result?;
+    // Gardé après un échec : « Réessayer » ne renvoie alors rien.
+    if let Some(stream) = stream {
+        let _ = tokio::fs::remove_file(stream).await;
+    }
     let detail = format!("{} : {} fichier(s)", published.name, published.count);
     audit(&app, Some((author.0, &author.1)), "upload", &detail, &origin.address());
     scan::request(&app, false);
@@ -487,13 +579,14 @@ pub async fn check(State(app): State<Shared>, user: User, Json(probe): Json<Prob
     let incoming: Vec<(String, u64)> = files.iter().filter(|f| scan::is_indexed(FsPath::new(&f.1))).map(|f| (f.1.clone(), f.2)).collect();
     let packs = dedup::load(&app.db.lock().unwrap(), &user)?;
     let found = dedup::find(&packs, user.id, probe.name.trim(), &incoming, None);
-    let Some(best) = found.first() else { return Ok(Json(serde_json::json!({ "pack": null }))) };
+    let limit = max_upload(&app);
+    let Some(best) = found.first() else { return Ok(Json(serde_json::json!({ "pack": null, "limit": limit }))) };
     let matched = dedup::pair(&incoming, &found, |i, e| dedup::alike_path(&incoming[i].0, &e.inner));
     let private = probe.visibility == "private" || !user.can("share");
     let pack = dedup::target(&found, user.id, private, app.policy().merge_others).unwrap_or(best);
     let send: Vec<usize> = files.iter().map(|f| f.0).collect();
     let candidates = matched.iter().flatten().count();
-    Ok(Json(serde_json::json!({ "pack": { "id": pack.id, "name": pack.name }, "send": send, "candidates": candidates })))
+    Ok(Json(serde_json::json!({ "pack": { "id": pack.id, "name": pack.name }, "send": send, "candidates": candidates, "limit": limit })))
 }
 
 struct Target {

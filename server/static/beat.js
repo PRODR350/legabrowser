@@ -1,6 +1,6 @@
 'use strict';
 /* ---------- boîte à rythmes : pistes, musique, son et export ---------- */
-const BAR = 16, MAX_TRACKS = 32;
+const BAR = 16, MAX_TRACKS = 32, MAX_BARS = 32;
 // rôle, libellé, mode, instrument intégré, catégorie de la bibliothèque, réglages de départ.
 const ROLE_ROWS = [
   ['kick', 'Kick', 'drum', 'kick', 'kick'],
@@ -32,15 +32,48 @@ const ROLES = Object.fromEntries(ROLE_ROWS.map(([role, label, mode, synth, cat, 
 const ROLE_OF = { chord: 'keys', arp: 'pluck', synth: 'lead', ambience: 'pad', drums: 'loop' };
 const KIT_ROLES = ['kick', 'snare', 'clap', 'hat', 'openhat', 'perc', 'tom', 'cymbal', '808'];
 
-// « x » : un coup, « . » : un silence.
+// « x » : un coup, « o » : un coup léger, « . » : un silence. Une ligne de 32 pas couvre deux mesures.
 const STYLES = {
   house: ['House', 124, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: '..x...x...x...x.', perc: '...x......x..x..' }],
+  deephouse: ['Deep house', 120, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: '.o.o.o.o.o.o.o.o', openhat: '..x...x...x...x.', perc: '..........x.....' }],
+  techhouse: ['Tech house', 126, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: 'o.o.o.o.o.o.o.oo', openhat: '..x...x...x...x.', perc: '...x..x....x..x.' }],
+  jersey: ['Jersey club', 138, { kick: 'x...x...x..x..x.', clap: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.', perc: '..x.......x....x' }],
+  garage: ['UK garage', 132, { kick: 'x.........x.....', clap: '....x.......x...', hat: '..xo.x.x..xo.x.o', perc: '.......o.......o' }],
+  techno: ['Techno', 132, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: 'oo.ooo.ooo.ooo.o', openhat: '..x...x...x...x.', perc: '......x......x..' }],
+  trance: ['Trance', 138, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: 'oooooooooooooooo', openhat: '..x...x...x...x.' }],
+  hardstyle: ['Hardstyle', 150, { kick: 'x...x...x...x...', clap: '....x.......x...', openhat: '..x...x...x...x.' }],
   trap: ['Trap', 140, { kick: 'x......x..x.....', clap: '........x.......', hat: 'x.x.x.x.x.x.xxxx', 808: 'x......x..x.....' }],
+  drill: ['Drill', 142, { kick: 'x.........x.....x..x......x.....', snare: '........x..................x....', hat: 'x..x..x.x..x..x.x..x..x.x..x.xxx', 808: 'x.........x.....x..x......x.....' }],
+  phonk: ['Phonk', 130, { kick: 'x.....x.x.....x.', clap: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.', perc: 'x..x..x.x.x..x..', 808: 'x.....x.x.....x.' }],
   boombap: ['Boom bap', 90, { kick: 'x......x.xx.....', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
+  hiphop: ['Hip-hop', 95, { kick: 'x..x......x..x..', snare: '....x.......x...', hat: 'x.o.x.o.x.o.x.o.' }],
+  lofi: ['Lo-fi', 80, { kick: 'x......o..x.....', snare: '....x.......x...', hat: 'x.o.x.o.x.o.x.oo', perc: '...........o....' }],
+  rnb: ['R&B', 70, { kick: 'x......x.x......', clap: '....x.......x...', hat: 'xoxoxoxoxoxoxoxo', 808: 'x......x.x......' }],
   dembow: ['Reggaeton', 95, { kick: 'x...x...x...x...', snare: '...x..x....x..x.', hat: 'x.x.x.x.x.x.x.x.' }],
+  dancehall: ['Dancehall', 102, { kick: 'x...x...x...x...', snare: '...x..x....x..x.', hat: '..x...x...x...x.', perc: '....o.......o...' }],
+  moombahton: ['Moombahton', 108, { kick: 'x...x...x...x...', snare: '...x..x....x..x.', clap: '............x...', hat: 'x.o.x.o.x.o.x.o.' }],
+  afrobeat: ['Afrobeat', 105, { kick: 'x......x..x.....', clap: '...x..x.....x...', hat: 'x.xox.x.x.xox.x.', perc: 'x..x..x...x.x...' }],
+  amapiano: ['Amapiano', 112, { kick: 'x...x...x...x...', clap: '....x.......x...', hat: '..o.oo.o..o.oo.o', perc: 'o.o.o.o.o.o.o.o.', 808: '...x..x...x..x..' }],
+  bailefunk: ['Baile funk', 130, { kick: 'x..x..x...x.x...', clap: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.', perc: '.x....x..x....x.' }],
   dnb: ['Drum and bass', 174, { kick: 'x.........x.....', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
+  jungle: ['Jungle', 168, { kick: 'x.x.......xx....x.x.......x.....', snare: '....x..o.o..x..o....x..o.o....x.', hat: 'x.x.x.x.x.x.x.x.' }],
+  dubstep: ['Dubstep', 140, { kick: 'x.........x.....', snare: '........x.......', hat: 'x.x.x.x.x.x.x.x.', 808: 'x.........x.....' }],
+  futurebass: ['Future bass', 150, { kick: 'x.......x.x.....', clap: '........x.......', hat: 'x.x.x.x.x.x.xxx.', 808: 'x.......x.x.....' }],
+  disco: ['Disco', 118, { kick: 'x...x...x...x...', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.', openhat: '..x...x...x...x.' }],
+  funk: ['Funk', 105, { kick: 'x.x.......xx....', snare: '....x..o.o..x..o', hat: 'xoxoxoxoxoxoxoxo' }],
+  synthwave: ['Synthwave', 100, { kick: 'x.......x.......', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
+  pop: ['Pop', 116, { kick: 'x.......x.x.....', clap: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
+  rock: ['Rock', 112, { kick: 'x.......x.x.....', snare: '....x.......x...', hat: 'x.x.x.x.x.x.x.x.' }],
 };
-const STYLE_ROLES = ['kick', 'snare', 'clap', 'hat', 'perc', '808'];
+const STYLE_GROUPS = [
+  ['House et club', ['house', 'deephouse', 'techhouse', 'jersey', 'garage']],
+  ['Techno et trance', ['techno', 'trance', 'hardstyle']],
+  ['Hip-hop', ['trap', 'drill', 'phonk', 'boombap', 'hiphop', 'lofi', 'rnb']],
+  ['Latino et afro', ['dembow', 'dancehall', 'moombahton', 'afrobeat', 'amapiano', 'bailefunk']],
+  ['Bass music', ['dnb', 'jungle', 'dubstep', 'futurebass']],
+  ['Autres', ['disco', 'funk', 'synthwave', 'pop', 'rock']],
+];
+const STYLE_ROLES = ['kick', 'snare', 'clap', 'hat', 'openhat', 'perc', '808'];
 
 const SCALES = Object.fromEntries([
   ['min', 'Mineur', [0, 2, 3, 5, 7, 8, 10]],
@@ -86,7 +119,11 @@ const beatPast = [], beatFuture = [];
 const uid = () => Math.random().toString(36).slice(2, 10);
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 const clampNote = (n) => clamp(Math.round(n), 0, 127);
-const totalSteps = (song = beat) => song.bars * BAR;
+const totalSteps = () => beat.bars * BAR;
+const isLoop = (t) => t.mode === 'loop' && Boolean(t.id);
+const cycleSteps = () => Math.max(totalSteps(), ...beat.tracks.filter(isLoop).map((t) => BAR * Math.ceil(t.loopSteps / BAR)));
+// Une boucle repart avec le motif ; plus longue que lui, elle va d'abord au bout.
+const loopAt = (t, n) => (t.loopSteps <= totalSteps() ? (n % totalSteps()) % t.loopSteps : n % t.loopSteps);
 const beatBpm = () => clamp(Number(bpmInput.value) || 130, 40, 300);
 const stepLength = () => 60 / beatBpm() / 4;
 const swingOf = (step, length) => (step % 2 ? beat.swing * length * 0.5 : 0);
@@ -141,7 +178,7 @@ function retarget(key, scale) {
 }
 
 /* ---------- pistes et rythmes ---------- */
-function newTrack(role, label, bars = 1) {
+function newTrack(role, label, bars = beat?.bars || 1) {
   const r = ROLES[role];
   return {
     uid: uid(), role, label: label || r.label, mode: r.mode, synth: r.synth, id: null, name: '', loopBpm: 0, root: 60, oct: 60,
@@ -162,11 +199,17 @@ const held = (steps, note) => steps.flatMap((v, s) => {
   return [{ s, l: end - s, n: note, v }];
 });
 function applyStyle(song, key) {
-  const lines = STYLES[key][2];
+  const lines = STYLES[key][2], length = song.bars * BAR;
+  for (const role of Object.keys(lines)) {
+    if (!song.tracks.some((t) => t.role === role) && song.tracks.length < MAX_TRACKS) song.tracks.push(newTrack(role, undefined, song.bars));
+  }
   for (const t of song.tracks) {
-    if (!STYLE_ROLES.includes(t.role)) continue;
-    const steps = Array.from({ length: totalSteps(song) }, (_, i) => {
-      if (lines[t.role]?.[i % BAR] !== 'x') return 0;
+    if (!STYLE_ROLES.includes(t.role) || t.mode === 'loop') continue;
+    const line = lines[t.role];
+    const steps = Array.from({ length }, (_, i) => {
+      const hit = line?.[i % line.length];
+      if (hit === 'o') return 0.45;
+      if (hit !== 'x') return 0;
       return t.role !== 'hat' ? 1 : i % 4 === 0 ? 0.9 : i % 2 ? 0.6 : 0.75;
     });
     if (t.mode === 'drum') t.steps = steps;
@@ -179,11 +222,26 @@ function applyStyle(song, key) {
 function freshSong(name = 'Mon rythme') {
   const key = NOTES.includes(PREFS.projectKey) ? PREFS.projectKey : 'A';
   const song = {
-    name, bars: 1, style: 'house', swing: 0, bpm: beatBpm(), key, scale: PREFS.projectMode === 'maj' ? 'maj' : 'min', prog: 0,
-    tracks: ['kick', 'snare', 'clap', 'hat', 'perc', '808', 'lead'].map((role) => newTrack(role)),
+    name, v: 2, bars: 1, style: 'house', swing: 0, bpm: beatBpm(), key, scale: PREFS.projectMode === 'maj' ? 'maj' : 'min', prog: 0,
+    tracks: ['kick', 'snare', 'clap', 'hat', 'perc', '808', 'lead'].map((role) => newTrack(role, undefined, 1)),
   };
   applyStyle(song, 'house');
   return song;
+}
+// Allonger répète ce qui est écrit ; raccourcir coupe.
+function resizeSong(bars) {
+  bars = clamp(Math.round(bars) || 1, 1, MAX_BARS);
+  const old = totalSteps(), total = bars * BAR;
+  for (const t of beat.tracks) {
+    t.steps = Array.from({ length: total }, (_, i) => t.steps[i % old] || 0);
+    const notes = [];
+    for (let at = 0; at < total; at += old) {
+      for (const n of t.notes) if (n.s + at < total) notes.push({ ...n, s: n.s + at, l: Math.min(n.l, total - n.s - at) });
+    }
+    // La première passe garde les mêmes objets : la sélection du piano roll tient.
+    t.notes = [...t.notes.filter((n) => n.s < total).map((n) => Object.assign(n, { l: Math.min(n.l, total - n.s) })), ...notes.filter((n) => n.s >= old)];
+  }
+  beat.bars = bars;
 }
 // Rythme de l'ancienne version : une mesure, des pistes à coups seuls.
 function fromOld(old) {
@@ -216,6 +274,19 @@ function saveBeat() {
     toast('Rythme non enregistré : le stockage de l’application est plein');
   }
 }
+// La 0.11.0 jouait les boucles wav comme des notes ou un seul coup : elles redeviennent des boucles.
+function upgrade(song) {
+  if (!song.v) {
+    if (song.bars) for (const t of song.tracks) if (t.id && t.loopBpm && (t.mode === 'notes' || t.sync)) t.toLoop = true;
+    song.v = 2;
+  }
+  song.bars = clamp(Math.round(song.bars) || 1, 1, MAX_BARS);
+  const total = song.bars * BAR;
+  for (const t of song.tracks) {
+    t.steps = Array.from({ length: total }, (_, i) => t.steps[i] || 0);
+    t.notes = t.notes.filter((n) => n.s < total).map((n) => ({ ...n, l: Math.min(n.l, total - n.s) }));
+  }
+}
 // Les rythmes sont rangés par compte.
 function openStore() {
   if (store?.owner === me.username) return;
@@ -225,6 +296,7 @@ function openStore() {
   const saved = read(`lb-beats:${owner}`);
   const old = saved ? null : fromOld(read('lb-beat'));
   const songs = saved?.songs?.length ? saved.songs : [old || freshSong()];
+  songs.forEach(upgrade);
   store = { owner, current: clamp(saved?.current || 0, 0, songs.length - 1), songs };
   beat = songs[store.current];
   beatPast.length = beatFuture.length = 0;
@@ -235,13 +307,16 @@ function openSong(index) {
   store.current = index;
   beat = store.songs[index];
   beatPast.length = beatFuture.length = 0;
+  beatCursor = 0;
+  beatRegion = null;
+  beatUi.rollX = $('#beat-grid').scrollLeft = 0;
   setTempo(beat.bpm);
   saveBeat();
   if (beatOn) readyHits();
   renderBeat();
 }
-function beatMark() {
-  beatPast.push(JSON.stringify(beat));
+function beatMark(state = JSON.stringify(beat)) {
+  beatPast.push(state);
   if (beatPast.length > 100) beatPast.shift();
   beatFuture.length = 0;
 }
@@ -254,30 +329,6 @@ function beatUndo(from = beatPast, to = beatFuture) {
   renderBeat();
 }
 const beatRedo = () => beatUndo(beatFuture, beatPast);
-// Allonger répète ce qui existe ; raccourcir coupe.
-function resizeSong(bars) {
-  const old = totalSteps(), total = bars * BAR;
-  for (const t of beat.tracks) {
-    t.steps = Array.from({ length: total }, (_, i) => t.steps[i % old] || 0);
-    const notes = [];
-    for (let at = 0; at < total; at += old) {
-      for (const n of t.notes) if (at + n.s < total) notes.push({ ...n, s: at + n.s, l: Math.min(n.l, total - at - n.s) });
-    }
-    t.notes = notes;
-  }
-  beat.bars = bars;
-}
-function copyBar(bar) {
-  const start = bar * BAR;
-  for (const t of beat.tracks) {
-    for (let i = 0; i < BAR; i++) t.steps[start + i] = t.steps[start - BAR + i];
-    const copies = t.notes.filter((n) => n.s >= start - BAR && n.s < start).map((n) => ({ ...n, s: n.s + BAR, l: Math.min(n.l, totalSteps() - n.s - BAR) }));
-    t.notes = t.notes.filter((n) => n.s < start || n.s >= start + BAR);
-    for (const n of t.notes) if (n.s < start) n.l = Math.min(n.l, start - n.s);
-    t.notes.push(...copies);
-    settle(t, copies);
-  }
-}
 // Deux notes ne se chevauchent pas sur la même hauteur ; en « un son à la fois », sur aucune.
 function settle(t, kept) {
   t.notes = t.notes.filter((o) => {
@@ -303,6 +354,7 @@ function setMono(t, mono) {
   t.notes = kept;
 }
 function setMode(t, mode) {
+  if (t.mode === 'loop') t.mode = t.back || ROLES[t.role].mode;
   if (t.mode === mode) return;
   t.mode = mode;
   if (mode === 'notes') {
@@ -331,13 +383,11 @@ const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
 function compose(t) {
   const total = totalSteps();
   if (t.mode === 'drum') {
-    const line = pickOne(GROOVES[t.role] || GROOVES.other), once = t.role === 'loop' || t.role === 'cymbal';
+    const line = pickOne(GROOVES[t.role] || GROOVES.other);
     t.steps = Array.from({ length: total }, (_, i) => {
-      if (line[i % BAR] !== 'x' || (once && i >= BAR)) return 0;
+      if (line[i % line.length] !== 'x') return 0;
       return i % 4 === 0 ? 0.9 : i % 2 === 0 ? 0.75 : 0.55;
     });
-    // Un coup de relance à la fin de la phrase.
-    if (beat.bars > 1 && ['snare', 'hat', 'perc', 'kick'].includes(t.role)) t.steps[total - 2] ||= 0.55;
     return;
   }
   const span = chordSpan(), cs = chordScale(), base = rootAt(t.oct), notes = [];
@@ -374,13 +424,8 @@ function compose(t) {
       last = s % 4 ? last + pickOne([-1, 1]) : pickOne([0, 2, 4, 7].filter((o) => Math.abs(o - last) <= 4)) ?? 0;
       return [s, l, last];
     });
-    for (let bar = 0; bar < beat.bars; bar++) {
-      line.forEach(([s, l, offset], i) => {
-        const at = bar * BAR + s;
-        // La dernière mesure répond au motif en revenant sur la fondamentale.
-        const answer = beat.bars > 1 && bar === beat.bars - 1 && i >= line.length - 2 ? line.length - 1 - i : offset;
-        add(at, l, snap(degreeNote(chordDegree(at) + answer, base, cs)), s % 4 ? 0.7 : 0.9);
-      });
+    for (let at = 0; at < total; at += BAR) {
+      line.forEach(([s, l, offset]) => add(at + s, l, snap(degreeNote(chordDegree(at + s) + offset, base, cs)), s % 4 ? 0.7 : 0.9));
     }
   }
   t.notes = notes;
@@ -388,7 +433,7 @@ function compose(t) {
 }
 
 /* ---------- son ---------- */
-let beatOn = false, beatTimer = 0, beatRun = 0, beatStep = 0, beatNext = 0, beatLoopBar = null, beatGraph = null, beatMonitor = null;
+let beatOn = false, beatTimer = 0, beatRun = 0, beatStep = 0, beatNext = 0, beatGraph = null, beatMonitor = null;
 const hits = new Map(), upcoming = [];
 // Linéaire jusqu'à 0,7 puis arrondi : un mélange chargé ne claque pas.
 const SOFT = Float32Array.from({ length: 2049 }, (_, i) => {
@@ -398,6 +443,58 @@ const SOFT = Float32Array.from({ length: 2049 }, (_, i) => {
 
 const BOOST = { bass: 1, pluck: 1.3, piano: 1.4, sub808: 1.5 };
 const loadHit = (id) => loadSample(id).then((buffer) => (hits.set(id, buffer), buffer));
+/* ---------- boucles : le fichier est joué tel quel, calé sur le tempo ---------- */
+const round2 = (v) => (Math.abs(v - Math.round(v)) < 0.2 ? Math.round(v) : Math.round(v * 100) / 100);
+// Longueur de la boucle en pas, et tempo auquel elle tombe juste.
+function loopFit(duration, bpm) {
+  if (!bpm) {
+    const gap = (b) => Math.abs(Math.log(b / beatBpm()));
+    bpm = [1, 2, 4, 8, 16].map((bars) => (bars * 240) / duration).sort((a, b) => gap(a) - gap(b))[0];
+  }
+  const bars = (duration * bpm) / 240, whole = Math.round(bars);
+  if (whole && Math.abs(bars - whole) <= whole * 0.02) return { steps: whole * BAR, bpm: round2((whole * 240) / duration) };
+  // Une queue après la dernière mesure : seules les mesures entières tournent.
+  return { steps: bars > 1 ? Math.floor(bars) * BAR : Math.max(1, Math.round(bars * 4)) * 4, bpm: round2(bpm) };
+}
+function makeLoop(t, buffer, bpm) {
+  if (t.mode !== 'loop') t.back = t.mode;
+  const fit = loopFit(buffer.duration, bpm);
+  // Le motif s'allonge pour montrer la boucle entière.
+  if (fit.steps > totalSteps()) resizeSong(Math.ceil(fit.steps / BAR));
+  // La première boucle donne le tempo : elle sonne exactement comme son fichier.
+  const first = !beat.tracks.some((o) => o !== t && isLoop(o));
+  Object.assign(t, { mode: 'loop', loopSteps: fit.steps, loopBpm: fit.bpm, tune: 0, sync: false });
+  if (first && Math.abs(beatBpm() - fit.bpm) > 0.01) {
+    setTempo(fit.bpm);
+    toast(`Tempo réglé à ${fmtBpm(fit.bpm)} BPM, celui de la boucle`);
+  }
+}
+function playLoop(g, t, n, time, length) {
+  const buffer = hits.get(t.id);
+  if (!buffer) return;
+  const total = totalSteps(), at = loopAt(t, n), rate = beatBpm() / t.loopBpm, on = g.loops.get(t.uid);
+  // Relance au début de la boucle, ou après un changement de son ou de tempo.
+  if (on && at && on.next === n && n < on.until && on.id === t.id && on.rate === rate) {
+    on.next++;
+    return;
+  }
+  if (on) fade(on, time);
+  const left = Math.min(t.loopSteps - at, t.loopSteps <= total ? total - (n % total) : Infinity);
+  const source = g.c.createBufferSource(), gate = g.c.createGain(), end = time + left * length;
+  source.buffer = buffer;
+  source.playbackRate.value = rate;
+  if (at) {
+    gate.gain.setValueAtTime(0, time);
+    gate.gain.linearRampToValueAtTime(1, time + 0.008);
+  }
+  gate.gain.setTargetAtTime(0, end, 0.004);
+  source.connect(gate).connect(strip(g, t).input);
+  g.sources.add(source);
+  source.onended = () => g.sources.delete(source);
+  source.start(time, at * length * rate);
+  source.stop(end + 0.03);
+  g.loops.set(t.uid, { source, gate, id: t.id, rate, next: n + 1, until: n + left });
+}
 // Nouveau son : les notes gardent leur nom, ramenées à l'octave où ce son est naturel.
 function retune(t, root) {
   t.root = root;
@@ -410,6 +507,14 @@ function retune(t, root) {
 async function readyHits() {
   const failed = [];
   await Promise.all(beat.tracks.filter((t) => t.id).map((t) => loadHit(t.id).then((buffer) => {
+    if (!beat.tracks.includes(t)) return;
+    if (t.toLoop) {
+      delete t.toLoop;
+      delete t.findRoot;
+      makeLoop(t, buffer, t.loopBpm);
+      saveBeat();
+      return renderBeat();
+    }
     if (!t.findRoot) return;
     delete t.findRoot;
     const root = rootOf({}, buffer);
@@ -438,7 +543,7 @@ function buildGraph(c) {
   tone.frequency.value = 3800;
   echoIn.connect(echo).connect(tone).connect(out);
   tone.connect(back).connect(echo);
-  return { c, out, clip, verb, echoIn, echo, strips: new Map(), voices: new Map(), sources: new Set() };
+  return { c, out, clip, verb, echoIn, echo, strips: new Map(), voices: new Map(), loops: new Map(), sources: new Set() };
 }
 const audible = (t) => !t.mute && (t.solo || !beat.tracks.some((o) => o.solo));
 // Tranche de console d'une piste : volume, panoramique, départs vers la réverbération et l'écho.
@@ -514,17 +619,36 @@ function sound(g, t, note, velocity, time, length, force) {
     ctx = keep;
   }
 }
-// time : instant du pas, swing compris.
-function playStep(g, step, time, length) {
+// n : pas depuis le départ ; time : instant du pas, swing compris.
+function playStep(g, n, time, length) {
+  const step = n % totalSteps();
+  for (const [uid, on] of g.loops) {
+    if (beat.tracks.some((t) => t.uid === uid && isLoop(t) && t.id === on.id)) continue;
+    fade(on, time);
+    g.loops.delete(uid);
+  }
   for (const t of beat.tracks) {
-    if (!audible(t)) continue;
-    if (t.mode === 'drum') {
+    // Une boucle coupée continue en silence : elle revient en place.
+    if (t.mode === 'loop') playLoop(g, t, n, time, length);
+    else if (!audible(t)) continue;
+    else if (t.mode === 'drum') {
       if (t.steps[step]) sound(g, t, 45, t.steps[step], time, null);
     } else {
-      for (const n of t.notes) if (n.s === step) sound(g, t, n.n, n.v, time, n.l * length + swingOf(step + n.l, length) - swingOf(step, length));
+      for (const x of t.notes) if (x.s === step) sound(g, t, x.n, x.v, time, x.l * length + swingOf(step + x.l, length) - swingOf(step, length));
     }
   }
 }
+// Début de lecture posé sur la règle, et passage joué en boucle s'il y en a un (en pas).
+let beatCursor = 0, beatRegion = null;
+const playRange = () => beatRegion || [0, cycleSteps()];
+function nextStep(n) {
+  const [from, to] = playRange();
+  return n + 1 >= to || n + 1 < from ? from : n + 1;
+}
+const startStep = () => {
+  const [from, to] = playRange();
+  return beatCursor >= from && beatCursor < to ? beatCursor : from;
+};
 function schedule() {
   if (!me || me.username !== store.owner) return stopBeat();
   const now = beatGraph.c.currentTime;
@@ -532,13 +656,11 @@ function schedule() {
   if (beatNext < now - 0.2) beatNext = now;
   mix(beatGraph, audio.volume * 0.8);
   while (beatNext < now + 0.2) {
-    const from = beatLoopBar == null ? 0 : beatLoopBar * BAR, to = beatLoopBar == null ? totalSteps() : from + BAR;
-    if (beatStep < from || beatStep >= to) beatStep = from;
     const length = stepLength(), time = beatNext + swingOf(beatStep, length);
     playStep(beatGraph, beatStep, time, length);
     upcoming.push([time, beatStep]);
     beatNext += length;
-    beatStep++;
+    beatStep = nextStep(beatStep);
   }
 }
 function followBeat() {
@@ -564,7 +686,7 @@ async function startBeat() {
   await readyHits();
   if (!beatOn || run !== beatRun) return;
   beatGraph = buildGraph(audioContext());
-  beatStep = 0;
+  beatStep = startStep();
   beatNext = beatGraph.c.currentTime + 0.06;
   clearInterval(beatTimer);
   beatTimer = setInterval(schedule, 25);
@@ -604,6 +726,7 @@ function monitorGraph() {
   return beatMonitor;
 }
 async function audition(t, note, velocity = 0.85) {
+  if (t.mode === 'loop') return previewSample({ id: t.id });
   const g = monitorGraph();
   if (t.id) await loadHit(t.id);
   sound(g, t, note ?? (t.mode === 'drum' ? 45 : tonicNear(t)), velocity, g.c.currentTime + 0.01, t.mode === 'notes' ? 0.35 : null, true);
@@ -621,38 +744,50 @@ async function previewSample(s) {
 /* ---------- sons des pistes ---------- */
 async function assign(t, s, record = true) {
   if (record) beatMark();
-  Object.assign(t, { id: s.id, name: s.name, loopBpm: s.bpm || 0, sync: t.mode === 'drum' && s.kind === 'loop' && Boolean(s.bpm) });
+  const loop = s.kind === 'loop';
+  if (!loop && t.mode === 'loop') t.mode = t.back || ROLES[t.role].mode;
+  Object.assign(t, { id: s.id, name: s.name, pack: s.pack_id, loopBpm: s.bpm || 0, sync: false });
   delete t.findRoot;
+  delete t.toLoop;
   saveBeat();
   renderBeat();
   try {
     const buffer = await loadHit(s.id);
-    if (t.id !== s.id || t.mode !== 'notes') return;
-    retune(t, rootOf(s, buffer));
+    if (t.id !== s.id || !beat.tracks.includes(t)) return;
+    if (loop) makeLoop(t, buffer, s.bpm);
+    else if (t.mode === 'notes') retune(t, rootOf(s, buffer));
+    else return;
     saveBeat();
     renderBeat();
   } catch {
     toast(`Impossible de lire « ${s.name} »`);
   }
 }
-async function pickHit(t) {
-  const { cat } = ROLES[t.role], loops = t.role === 'loop';
-  if (!cat && !loops) return null;
-  const query = new URLSearchParams({ family: 'audio', sort: 'random', seed: 1 + Math.floor(Math.random() * 99999), limit: 12 });
-  if (loops) query.set('kind', 'loop');
-  else {
-    query.set('category', cat);
-    query.set('dur_max', t.mode === 'notes' || t.role === 'vocal' || t.role === 'fx' ? 8 : 3);
-  }
-  const { items } = await api(`/api/samples?${query}`);
-  if (loops) return items[0];
-  const shots = items.filter((s) => s.kind !== 'loop');
-  const open = (s) => /open/i.test(s.name);
-  return (t.role === 'openhat' ? shots.find(open) : t.role === 'hat' ? shots.find((s) => !open(s)) : null) || shots[0] || items[0];
+// Les pistes mélodiques prennent d'abord une boucle ; la batterie et la 808, un coup isolé.
+const wantsLoop = (role) => role === 'loop' || role === 'vocal' || (ROLES[role].mode === 'notes' && role !== '808');
+// Un son du rôle, pris dans le pack demandé quand il en a un.
+async function pickHit(t, pack) {
+  const { cat } = ROLES[t.role];
+  if (!cat && t.role !== 'loop') return null;
+  const choose = async (within) => {
+    const find = async (extra) => (await api(`/api/samples?${new URLSearchParams({ family: 'audio', sort: 'random', seed: 1 + Math.floor(Math.random() * 99999), limit: 12, ...(cat && { category: cat }), ...within, ...extra })}`)).items;
+    if (wantsLoop(t.role)) {
+      const [loop] = await find({ kind: 'loop' });
+      if (loop || t.role === 'loop') return loop;
+    }
+    const shots = (await find({ dur_max: ROLES[t.role].mode === 'notes' || t.role === 'vocal' || t.role === 'fx' ? 8 : 3 })).filter((s) => s.kind !== 'loop');
+    const open = (s) => /open/i.test(s.name);
+    return (t.role === 'openhat' ? shots.find(open) : t.role === 'hat' ? shots.find((s) => !open(s)) : null) || shots[0];
+  };
+  return (pack && (await choose({ pack }))) || choose({});
 }
+// Le kit vient autant que possible d'un même pack, celui du kick.
 async function randomKit(onlyEmpty = false) {
   const wanted = beat.tracks.filter((t) => KIT_ROLES.includes(t.role) && !(onlyEmpty && t.id));
-  const found = await Promise.all(wanted.map(pickHit));
+  const lead = wanted.find((t) => t.role === 'kick');
+  const first = lead && (await pickHit(lead));
+  const pack = first?.pack_id || (onlyEmpty ? beat.tracks.find((t) => t.role === 'kick' && t.id)?.pack : undefined);
+  const found = await Promise.all(wanted.map((t) => (t === lead ? first : pickHit(t, pack))));
   const count = found.filter(Boolean).length;
   if (count) {
     beatMark();
@@ -661,21 +796,20 @@ async function randomKit(onlyEmpty = false) {
   toast(count ? `Kit prêt : ${plural(count, 'son')}` : 'Aucun son de batterie dans la bibliothèque : les instruments intégrés jouent');
 }
 async function reroll(t) {
-  const s = await pickHit(t);
+  const s = await pickHit(t, beat.tracks.find((k) => k !== t && k.role === 'kick' && k.id)?.pack);
   if (!s) return toast(`Aucun son « ${ROLES[t.role].label} » dans la bibliothèque`);
   await assign(t, s);
   if (!beatOn) await audition(t);
 }
 function sendToBeat(s) {
   openStore();
-  const role = s.kind === 'loop' ? 'loop' : ROLES[s.category] ? s.category : ROLE_OF[s.category] || 'other';
-  let t = role === 'loop' || role === 'other' ? null : beat.tracks.find((x) => x.role === role);
+  const loop = s.kind === 'loop';
+  const role = ROLES[s.category] ? s.category : ROLE_OF[s.category] || (loop ? 'loop' : 'other');
+  // Une boucle ne prend pas la place d'un motif déjà écrit.
+  let t = role === 'loop' || role === 'other' ? null : beat.tracks.find((x) => x.role === role && (!loop || x.mode === 'loop' || !hasEvents(x)));
   if (!t && beat.tracks.length >= MAX_TRACKS) return toast('La boîte à rythmes est pleine : retire une piste');
   beatMark();
-  if (!t) {
-    beat.tracks.push(t = newTrack(role, uniqueLabel(ROLES[role].label), beat.bars));
-    if (role === 'loop') t.steps[0] = 0.85;
-  }
+  if (!t) beat.tracks.push(t = newTrack(role, uniqueLabel(ROLES[role].label)));
   guard(() => assign(t, s, false))();
   toast(`« ${s.name} » est dans la boîte à rythmes, piste ${t.label}`);
 }
@@ -696,21 +830,22 @@ function wavBlob(channels, rate) {
   for (let i = 0; i < frames; i++) for (const channel of channels) { view.setInt16(at, Math.round(channel[i] * gain * 32767), true); at += 2; }
   return new Blob([view], { type: 'audio/wav' });
 }
-const hasEvents = (t) => (t.mode === 'drum' ? t.steps.some(Boolean) : t.notes.length > 0);
+const hasEvents = (t) => (t.mode === 'loop' ? Boolean(t.id) : t.mode === 'drum' ? t.steps.some(Boolean) : t.notes.length > 0);
 async function renderLoop(repeats) {
   await readyHits();
   if (!beat.tracks.some((t) => audible(t) && hasEvents(t) && (t.id ? hits.has(t.id) : t.synth))) throw new Error('Rien à exporter : ajoute des pas ou des notes');
   audioContext();
-  const rate = 44100, length = stepLength(), total = totalSteps(), count = total * repeats, frames = Math.round(count * length * rate);
+  const rate = 44100, length = stepLength(), count = cycleSteps() * repeats, frames = Math.round(count * length * rate);
   const c = new OfflineAudioContext(2, frames + rate * 4, rate), g = buildGraph(c);
   mix(g, 0.8);
-  for (let n = 0; n < count; n++) playStep(g, n % total, n * length + swingOf(n % total, length), length);
+  for (let n = 0; n < count; n++) playStep(g, n, n * length + swingOf(n, length), length);
   // Comme à l'écoute, le premier coup du tour suivant coupe la queue du dernier.
   for (const [id, voice] of g.voices) {
     const t = beat.tracks.find((x) => x.uid === id);
     const first = t.mode === 'drum' ? t.steps.findIndex(Boolean) : Math.min(...t.notes.map((n) => n.s));
     fade(voice, (count + first) * length + swingOf(first, length));
   }
+  for (const on of g.loops.values()) fade(on, count * length);
   const out = await c.startRendering();
   // La résonance qui dépasse revient au début : la boucle s'enchaîne sans coupure.
   return wavBlob([0, 1].map((side) => {
@@ -723,9 +858,10 @@ async function renderLoop(repeats) {
 function midiBlob(repeats) {
   const NOTE = { kick: 36, snare: 38, clap: 39, hat: 42, openhat: 46, perc: 56, tom: 45, cymbal: 49 };
   const PROGRAM = { piano: 0, epiano: 4, bell: 14, guitar: 25, bass: 38, sub808: 39, strings: 48, brass: 61, lead: 81, pluck: 45, pad: 89, synth: 90 };
-  const tracks = beat.tracks.filter((t) => audible(t) && hasEvents(t) && t.role !== 'loop');
+  const tracks = beat.tracks.filter((t) => audible(t) && hasEvents(t) && t.mode !== 'loop' && t.role !== 'loop');
   if (!tracks.length) return null;
-  const total = totalSteps(), end = total * repeats * 24;
+  // Le motif est répété sur toute la durée des boucles.
+  const total = cycleSteps(), end = total * repeats * 24;
   const tick = (step) => step * 24 + (step % 2 ? Math.round(beat.swing * 12) : 0);
   const varint = (v) => { const out = [v & 127]; while ((v >>>= 7)) out.unshift((v & 127) | 128); return out; };
   const text = (type, value) => { const bytes = [...new TextEncoder().encode(value)]; return [0xff, type, ...varint(bytes.length), ...bytes]; };
@@ -747,8 +883,7 @@ function midiBlob(repeats) {
     const events = [[0, 0, text(3, t.label)]];
     if (channel !== 9) events.push([0, 0, [0xc0 | channel, PROGRAM[t.synth] ?? 80]]);
     const note = (from, to, key, v) => events.push([from, 2, [0x90 | channel, key, clamp(Math.round(v * 127), 1, 127)]], [to, 1, [0x80 | channel, key, 0]]);
-    for (let r = 0; r < repeats; r++) {
-      const at = r * total;
+    for (let at = 0; at < repeats * total; at += totalSteps()) {
       if (t.mode === 'drum') t.steps.forEach((v, s) => { if (v) note(tick(at + s), tick(at + s) + 12, NOTE[t.role] ?? 75, v); });
       else for (const n of t.notes) note(tick(at + n.s), tick(at + n.s + n.l), n.n, n.v);
     }

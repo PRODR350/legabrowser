@@ -12,7 +12,25 @@
     root.toggle('ls-mini', compact);
   };
 
+  let offered = '';
+  // Posé par l'application quand une version plus récente est prête.
+  window.LS_update = version => {
+    offered = version;
+    if (!document.body || document.getElementById('ls-update')) return;
+    const box = document.createElement('div');
+    box.id = 'ls-update';
+    box.innerHTML = '<span></span><button type="button">Redémarrer</button><button type="button" title="Plus tard : elle s’installera à la fermeture">×</button>';
+    box.firstChild.textContent = `LegaBrowser ${version} est prête`;
+    box.children[1].onclick = () => send('win:update');
+    box.children[2].onclick = () => (box.hidden = true);
+    document.body.append(box);
+  };
+
   const css = `
+#ls-update{position:fixed;left:50%;top:44px;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:10px;padding:8px 10px 8px 14px;border:1px solid #34d9ae66;border-radius:12px;background:#171922;color:#e8e9ee;font:13px Segoe UI,sans-serif;box-shadow:0 8px 30px #0009;white-space:nowrap}
+#ls-update[hidden]{display:none}
+#ls-update button{margin:0;min-width:0;padding:5px 11px;border:0;border-radius:8px;background:#34d9ae;color:#06251c;font:600 12px Segoe UI,sans-serif}
+#ls-update button:last-child{background:transparent;color:#a6aabb;padding:5px 8px}
 .ls-zone{position:fixed;top:0;z-index:2147483000;user-select:none;app-region:drag;-webkit-app-region:drag}
 #ls-cap{left:0;right:0;height:12px}
 #ls-drag{left:0;right:0;height:40px}
@@ -66,6 +84,7 @@ html.ls-shell-on:not(.ls-mini) body:has(#ls-win) #topbar{padding-right:242px}
     document.documentElement.classList.toggle('ls-shell-on', Boolean(window.LS_SHELL));
     window.LS_frame(maximized);
     window.LS_shell_state(pinned, mini);
+    if (offered) window.LS_update(offered);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build);
   else build();

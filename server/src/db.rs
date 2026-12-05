@@ -89,6 +89,8 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         ("samples", "artist", "TEXT NOT NULL DEFAULT ''"),
         ("samples", "added_by", "INTEGER"),
         ("samples", "genre", "TEXT NOT NULL DEFAULT ''"),
+        // 0 : l'original se lit ; 1 : écoute convertie ; 2 : original illisible, la copie réparée le remplace.
+        ("samples", "playable", "INTEGER NOT NULL DEFAULT 0"),
         // Dossier d'un pack importé ; vide : données internes du serveur.
         ("packs", "dir", "TEXT NOT NULL DEFAULT ''"),
         ("wanted", "claimed_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
@@ -143,7 +145,39 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         c.execute("UPDATE samples SET status=0 WHERE ext='zip'", [])?;
         c.pragma_update(None, "user_version", 1)?;
     }
+    if version < 2 {
+        resort(c)?;
+        c.pragma_update(None, "user_version", 2)?;
+    }
     Ok(())
+}
+
+/// Reclasse les fichiers déjà indexés d'après leurs noms ; les corrections à la main restent.
+fn resort(c: &Connection) -> rusqlite::Result<()> {
+    type Row = (i64, String, String, String, Option<f64>);
+    let files: Vec<Row> = c
+        .prepare("SELECT s.id,p.name,s.rel_path,s.family,s.duration FROM samples s JOIN packs p ON p.id=s.pack_id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    let tx = c.unchecked_transaction()?;
+    for (id, pack, rel, family, duration) in files {
+        let m = meta::parse(&meta::sorting_path(&pack, &rel));
+        let audio = family == "audio";
+        let named = m.kind.filter(|_| audio);
+        let kind = named.or_else(|| duration.filter(|_| audio).map(|d| meta::kind_from_duration(d, m.category)));
+        let source = kind.map(|_| if named.is_some() { "file" } else { "audio" });
+        let tags = if m.tags.is_empty() { String::new() } else { format!(",{},", m.tags.join(",")) };
+        tx.execute(
+            "UPDATE samples SET
+                category=CASE WHEN category_src='user' THEN category ELSE ?2 END,
+                kind=CASE WHEN kind_src='user' THEN kind ELSE ?3 END,
+                kind_src=CASE WHEN kind_src='user' THEN kind_src ELSE ?4 END,
+                tags=CASE WHEN tags_src='user' THEN tags ELSE ?5 END
+             WHERE id=?1",
+            params![id, m.category, kind, source, tags],
+        )?;
+    }
+    tx.commit()
 }
 
 /// Déduit le genre des fichiers déjà indexés, d'un pack ou de tous.
