@@ -220,6 +220,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key !== '/' || e.target.closest('input,textarea,select')) return;
   e.preventDefault();
+  if (view === 'packs') return $('#packs-q').select();
   if (!SEARCHING.includes(view)) showView('explore');
   $('#q').focus();
   $('#q').select();
@@ -227,6 +228,9 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------- palette de commandes ---------- */
 let packList = [];
+const PACK_BATCH = 60;
+const packsPage = { all: [], rows: [], stamp: '', shown: PACK_BATCH, top: 0,
+  layout: localStorage.getItem('packs-layout') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('packs-sort') || 'name' };
 const palette = { items: [], index: 0, no: 0, timer: 0 };
 function openPalette() {
   $('#palette').hidden = false;
@@ -435,6 +439,9 @@ $('#topbar').addEventListener('mousedown', (e) => {
 });
 
 function showView(name, keepScope) {
+  const page = $('#app>main'), leaving = view === 'packs';
+  // Les packs retrouvent leur place au retour ; recliquer sur « Packs » remonte en haut.
+  if (leaving) packsPage.top = name === 'packs' ? 0 : page.scrollTop;
   view = name;
   if (name === 'favorites' && !keepScope) scope = { favorite: '1' };
   if (name === 'mine' && !keepScope) scope = { owner: 'me' };
@@ -444,6 +451,8 @@ function showView(name, keepScope) {
   $('#view-search').hidden = !searching;
   for (const v of ['home', 'packs', 'artists', 'beat', 'chords', 'wanted', 'import', 'settings', 'admin']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  if (name === 'packs') page.scrollTop = packsPage.top;
+  else if (leaving) page.scrollTop = 0;
   markScope();
   if (!trail.replaying) remember();
   syncTrail();
@@ -534,6 +543,8 @@ const ICONS = {
   midi: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
   project: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h6M10 13h7M7 17h5"/>',
   archive: '<path d="M3 4h18v4H3z"/><path d="M5 8v12h14V8M10 12h4"/>',
+  grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
 };
 const FAMILIES = { audio: 'Sample', preset: 'Preset', midi: 'MIDI / partition', project: 'Projet', archive: 'Archive' };
@@ -922,11 +933,11 @@ document.addEventListener('keydown', (e) => {
   if (!me || $('#dialog').open || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select')) return;
   const k = e.key.toLowerCase();
   if (k === ' ') togglePlay();
-  else if (k === 'arrowdown' && view !== 'artists') step(1);
-  else if (k === 'arrowup' && view !== 'artists') step(-1);
+  else if (k === 'arrowdown' && view !== 'artists' && view !== 'packs') step(1);
+  else if (k === 'arrowup' && view !== 'artists' && view !== 'packs') step(-1);
   else if (k === 'l') toggleLoop();
   else if (k === 'a') setAutoNext(!PREFS.autoNext);
-  else if (k === 'f' && items[cursor] && view !== 'artists') guard(() => toggleFavorite(items[cursor]))();
+  else if (k === 'f' && items[cursor] && view !== 'artists' && view !== 'packs') guard(() => toggleFavorite(items[cursor]))();
   else return;
   e.preventDefault();
 });
@@ -1177,26 +1188,138 @@ const packCover = (p) => h('div', { className: p.cover ? 'cover pic' : 'cover', 
   // La copie floutée remplit le cadre : la pochette reste entière devant.
   p.cover && coverImage(p.id, 'back'),
   p.cover && coverImage(p.id));
+const packsByName = (a, b) => collator.compare(a.name, b.name);
+const PACK_SORTS = {
+  name: packsByName,
+  new: (a, b) => b.created_at - a.created_at || packsByName(a, b),
+  count: (a, b) => b.count - a.count || packsByName(a, b),
+  size: (a, b) => b.size - a.size || packsByName(a, b),
+  maker: (a, b) => !a.maker - !b.maker || collator.compare(a.maker || '', b.maker || '') || packsByName(a, b),
+};
 async function loadPacks() {
   const packs = await api('/api/packs');
-  $('#packs').replaceChildren(...packs.map((p) => h('div', { className: 'card' },
+  // Rien de neuf : la page affichée et sa position restent telles quelles.
+  const stamp = JSON.stringify([me.username, canZip(), packs]);
+  if (stamp === packsPage.stamp) return;
+  packsPage.stamp = stamp;
+  packsPage.all = packs;
+  const genres = new Map();
+  for (const p of packs) for (const g of p.genres) {
+    const known = genres.get(g.toLowerCase()) || genres.set(g.toLowerCase(), { name: g, count: 0 }).get(g.toLowerCase());
+    known.count++;
+  }
+  const select = $('#packs-genre'), keep = select.value;
+  select.length = 1;
+  [...genres].sort((a, b) => packsByName(a[1], b[1])).forEach(([v, g]) => select.add(new Option(`${g.name} (${g.count})`, v)));
+  select.value = genres.has(keep) ? keep : '';
+  drawPacks();
+}
+function packCard(p) {
+  const open = () => openPack(p.id);
+  return h('div', { className: 'card', onclick: (e) => { if (!e.target.closest('button,a')) open(); } },
     packCover(p),
-    h('h3', {}, p.name),
-    h('div', { className: 'dim' }, [p.maker, p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')),
-    p.genres.length > 0 && h('div', { className: 'genres' }, p.genres.map((g) => h('button', { type: 'button', className: 'chip genre', onclick: () => { applyFilters({ genre: g }); showView('explore', true); } }, g))),
-    h('div', { className: 'about' }, p.description),
-    h('div', { className: 'dim' }, `${p.count} fichiers · ${fmtSize(p.size)}`),
+    h('div', { className: 'pack-id' },
+      h('h3', {}, h('button', { type: 'button', className: 'pack-name', title: `Ouvrir « ${p.name} »`, onclick: open }, p.name)),
+      h('div', { className: 'dim pack-by' }, [p.maker, p.owner ? `par ${p.owner}` : p.source === 'lib' ? 'dossier principal' : 'importé', p.visibility === 'private' && 'privé'].filter(Boolean).join(' · '))),
+    h('div', { className: 'genres' }, p.genres.map((g) => h('button', { type: 'button', className: 'chip genre', onclick: () => { applyFilters({ genre: g }); showView('explore', true); } }, g))),
+    h('div', { className: 'about', title: p.description }, p.description),
+    h('div', { className: 'dim pack-stats' },
+      h('span', { className: 'pack-count' }, plural(p.count, 'fichier')),
+      h('span', { className: 'pack-size' }, fmtSize(p.size)),
+      h('span', { className: 'pack-date' }, new Date(p.created_at * 1000).toLocaleDateString('fr-FR'))),
     h('div', { className: 'row' },
-      h('button', { className: 'primary', onclick: () => openPack(p.id) }, 'Ouvrir'),
-      canZip() && h('a', { className: 'button', href: `/api/packs/${p.id}/zip`, download: '' }, 'ZIP'),
+      canZip() && h('a', { className: 'button icon', href: `/api/packs/${p.id}/zip`, download: '', title: 'Télécharger en ZIP' }, ic('download')),
       p.editable && h('button', { className: 'icon', title: 'Modifier le pack', onclick: () => editPack(p) }, ic('edit')),
       p.deletable && p.source === 'up' && h('button', { className: 'icon', title: 'Supprimer le pack', onclick: guard(async () => {
         if (!confirm(`Supprimer définitivement le pack « ${p.name} » et ses ${p.count} fichiers ?`)) return;
         await api(`/api/packs/${p.id}`, 'DELETE');
         await Promise.all([loadPacks(), loadFacets(), loadTree()]);
-      }) }, ic('trash'))))));
-  if (!packs.length) $('#packs').append(h('div', { className: 'empty' }, 'Aucun pack pour le moment.'));
+      }) }, ic('trash'))));
 }
+function packRows() {
+  const words = fold($('#packs-q').value).split(/\s+/).filter(Boolean), genre = $('#packs-genre').value;
+  return packsPage.all.filter((p) => {
+    if (genre && !p.genres.some((g) => g.toLowerCase() === genre)) return false;
+    const text = fold([p.name, p.maker, p.vendor, p.owner, p.description, ...p.genres].filter(Boolean).join(' '));
+    return words.every((w) => text.includes(w));
+  }).sort(PACK_SORTS[packsPage.sort] || packsByName);
+}
+const packHead = () => h('div', { className: 'pack-head' }, h('span'),
+  ...[['name', 'Nom', 'h-name'], [null, 'Genres', 'h-genres'], ['count', 'Fichiers', 'h-count'], ['size', 'Taille', 'h-size'], ['new', 'Ajouté', 'h-date']]
+    .map(([sort, label, className]) => (sort
+      ? h('button', { type: 'button', className: packsPage.sort === sort ? `${className} active` : className, onclick: () => sortPacks(sort) }, label)
+      : h('span', { className }, label))),
+  h('span'));
+function drawPacks() {
+  const box = $('#packs'), rows = (packsPage.rows = packRows()), list = packsPage.layout === 'list';
+  const filtered = rows.length !== packsPage.all.length;
+  $$('[data-layout]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.layout === packsPage.layout);
+    b.setAttribute('aria-pressed', b.dataset.layout === packsPage.layout);
+  });
+  $('#packs-sort').value = packsPage.sort;
+  $('#packs-count').textContent = filtered ? `${rows.length} sur ${plural(packsPage.all.length, 'pack')}`
+    : [plural(rows.length, 'pack'), plural(rows.reduce((n, p) => n + p.count, 0), 'fichier'), fmtSize(rows.reduce((n, p) => n + p.size, 0))].join(' · ');
+  box.className = list ? 'pack-list' : 'cards';
+  box.replaceChildren(...(list && rows.length ? [packHead()] : []));
+  if (!rows.length) {
+    box.append(h('div', { className: 'empty' }, filtered ? 'Aucun pack ne correspond.' : 'Aucun pack pour le moment.',
+      filtered && h('div', {}, h('button', { type: 'button', onclick: () => { $('#packs-q').value = ''; $('#packs-genre').value = ''; redrawPacks(); } }, 'Effacer le filtre'))));
+  }
+  const count = packsPage.shown;
+  packsPage.shown = 0;
+  morePacks(count);
+}
+// Les cartes arrivent par paquets : des centaines de packs ne ralentissent pas l'ouverture.
+function morePacks(count = PACK_BATCH) {
+  const from = packsPage.shown, more = $('#packs-more');
+  packsPage.shown = from + count;
+  $('#packs').append(...packsPage.rows.slice(from, packsPage.shown).map(packCard));
+  more.hidden = packsPage.shown >= packsPage.rows.length;
+  packSight.unobserve(more);
+  packSight.observe(more);
+}
+const packSight = new IntersectionObserver((seen) => { if (seen.some((s) => s.isIntersecting) && !$('#packs-more').hidden) morePacks(); },
+  { root: $('#app>main'), rootMargin: '600px' });
+$('#packs-more').onclick = () => morePacks();
+function redrawPacks() {
+  packsPage.shown = PACK_BATCH;
+  $('#app>main').scrollTop = 0;
+  drawPacks();
+}
+function sortPacks(sort) {
+  packsPage.sort = sort;
+  localStorage.setItem('packs-sort', sort);
+  redrawPacks();
+}
+$('#packs-q').oninput = redrawPacks;
+$('#packs-genre').onchange = redrawPacks;
+$('#packs-sort').onchange = (e) => sortPacks(e.target.value);
+$$('[data-layout]').forEach((b) => {
+  b.prepend(ic(b.dataset.layout));
+  b.onclick = () => {
+    packsPage.layout = b.dataset.layout;
+    localStorage.setItem('packs-layout', packsPage.layout);
+    redrawPacks();
+  };
+});
+$('#packs-q').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && packsPage.rows[0]) openPack(packsPage.rows[0].id);
+  else if (e.key === 'ArrowDown') $('#packs .pack-name')?.focus();
+  else if (e.key === 'Escape' && e.target.value) { e.target.value = ''; redrawPacks(); }
+  else return;
+  e.preventDefault();
+});
+document.addEventListener('keydown', (e) => {
+  if (!me || view !== 'packs' || $('#dialog').open || e.ctrlKey || e.metaKey || e.altKey) return;
+  const card = e.target.closest?.('#packs .card');
+  if (!card) return;
+  const cards = $$('#packs .card'), columns = cards.filter((c) => c.offsetTop === cards[0].offsetTop).length;
+  const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key];
+  if (!by) return;
+  e.preventDefault();
+  cards[cards.indexOf(card) + by]?.querySelector('.pack-name').focus();
+});
 function editPack(p, after) {
   dialog('Modifier le pack', [
     p.source === 'up' && field('Nom', input('name', p.name)),

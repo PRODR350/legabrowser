@@ -1422,6 +1422,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn root_folders_kept_elsewhere_are_cleaned() {
+        let (dir, app, cookie) = test_app().await;
+        let library = dir.join("library");
+        let put = |path: &str, data: &[u8]| {
+            std::fs::create_dir_all(library.join(path).parent().unwrap()).unwrap();
+            std::fs::write(library.join(path), data).unwrap();
+        };
+        let (a, b, c, d) = (wav(500), wav(600), wav(700), wav(800));
+        for (path, data) in [
+            ("Neon/a.wav", &a), ("Neon/Drums/b.wav", &b), ("Vrac/Neon/a.wav", &a), ("Vrac/Neon/Drums/b.wav", &b),
+            // Un fichier propre au dossier de la racine : il suit, rien n'est perdu.
+            ("Dusk/c.wav", &c), ("Dusk/own.wav", &d), ("Vrac/Tri/Dusk/c.wav", &c),
+            ("Wave/a.wav", &a), ("Wave (2)/a.wav", &a),
+            // Nom trop vague, ou même nom sans aucun fichier commun : pas touchés.
+            ("Kicks/a.wav", &a), ("Vrac/Kicks/a.wav", &a), ("Solo/a.wav", &a), ("Vrac/Solo/z.wav", &b),
+        ] {
+            put(path, data);
+        }
+        put("Neon/Thumbs.db", b"x");
+        let (_, published) = web_import(&app, &cookie, "Kit/k.wav", &wav(900)).await;
+        // « Kit » serait un nom trop vague : le pack importé prend un vrai titre.
+        let imported = library.join("Orbit");
+        std::fs::rename(crate::storage::pack_dir(&app, published["id"].as_i64().unwrap()), &imported).unwrap();
+        app.db.lock().unwrap()
+            .execute("UPDATE packs SET name='Orbit', dir=?2 WHERE id=?1", rusqlite::params![published["id"].as_i64(), imported.to_str()])
+            .unwrap();
+        put("Vrac/Orbit/k.wav", &wav(900));
+        scanned(&app).await;
+        let id = |rel: &str| -> i64 {
+            app.db.lock().unwrap().query_row("SELECT id FROM samples WHERE rel_path=?1", [rel], |r| r.get(0)).unwrap()
+        };
+        let favorite = id("Neon/a.wav");
+        app.db.lock().unwrap().execute("INSERT INTO favorites(user_id,sample_id) SELECT id,?1 FROM users", [favorite]).unwrap();
+        let found = json(&app, &cookie, "GET", "/api/admin/doubles", serde_json::Value::Null).await;
+        let rows: Vec<(&str, &str, u64, u64)> = found.as_array().unwrap().iter()
+            .map(|f| (f["name"].as_str().unwrap(), f["into"].as_str().unwrap(), f["same"].as_u64().unwrap(), f["extra"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(rows, [("Dusk", "Vrac/Tri/Dusk", 1, 1), ("Neon", "Vrac/Neon", 2, 0), ("Orbit", "Vrac/Orbit", 1, 0), ("Wave (2)", "Wave", 1, 0)]);
+        let names: Vec<&str> = rows.iter().map(|r| r.0).collect();
+        let done = json(&app, &cookie, "POST", "/api/admin/doubles", serde_json::json!({ "names": names })).await;
+        assert_eq!((done["removed"].as_u64(), done["erased"].as_u64(), done["moved"].as_u64()), (Some(4), Some(5), Some(1)));
+        scanned(&app).await;
+        for gone in ["Neon", "Dusk", "Wave (2)"] {
+            assert!(!library.join(gone).exists(), "{gone}");
+        }
+        assert!(!imported.exists());
+        for kept in ["Vrac/Neon/a.wav", "Vrac/Tri/Dusk/own.wav", "Wave/a.wav", "Kicks/a.wav", "Solo/a.wav", "Vrac/Orbit/k.wav"] {
+            assert!(library.join(kept).is_file(), "{kept}");
+        }
+        // Lu avant de reprendre la base : `id` la verrouille aussi.
+        let moved_to = id("Vrac/Neon/a.wav");
+        let followed: i64 = app.db.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM favorites WHERE sample_id=?1", [moved_to], |r| r.get(0))
+            .unwrap();
+        assert_eq!(followed, 1);
+        let packs = json(&app, &cookie, "GET", "/api/packs", serde_json::Value::Null).await;
+        let mut named: Vec<&str> = packs.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        named.sort_unstable();
+        assert_eq!(named, ["Kicks", "Solo", "Vrac", "Wave"]);
+        let again = json(&app, &cookie, "GET", "/api/admin/doubles", serde_json::Value::Null).await;
+        assert_eq!(again.as_array().unwrap().len(), 0);
+        finish_test(dir, app).await;
+    }
+
+    #[tokio::test]
     async fn search_hides_dead_waves_and_gathers_copies() {
         let (dir, app, cookie) = test_app().await;
         let library = dir.join("library");

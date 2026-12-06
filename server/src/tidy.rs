@@ -2,19 +2,19 @@
 //! soit-il, remonte à sa racine avec le genre que citaient les dossiers traversés. Seul un fichier identique à l'octet près est effacé.
 
 use crate::admin::Admin;
-use crate::dedup::same_content;
+use crate::dedup::{self, same_content};
 use crate::error::Res;
 use crate::packs::unique;
 use crate::policy::{audit, Origin};
 use crate::scan::{self, Found};
 use crate::layout::{self, Root};
-use crate::{covers, formats, meta, storage, unpack, Shared};
+use crate::{covers, formats, meta, storage, unpack, App, Shared};
 use axum::extract::State;
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 struct Compilation {
@@ -108,6 +108,294 @@ pub async fn apply(State(app): State<Shared>, Admin(me): Admin, origin: Origin, 
     audit(&app, Some((me.id, &me.username)), "tidy", &names.join(", "), &origin.address());
     scan::request(&app, false);
     Ok(Json(json!({ "moved": moved })))
+}
+
+/* ---------- dossiers en double à la racine ---------- */
+
+/// Un dossier de la racine dont un autre dossier du même nom reprend le contenu.
+struct Double {
+    name: String,
+    folder: PathBuf,
+    into: PathBuf,
+    /// Compte du pack importé qu'est le dossier.
+    owner: String,
+    same: usize,
+    extra: usize,
+    size: u64,
+}
+
+/// Restes que le système sème dans les dossiers : seuls fichiers effacés sans exemplaire ailleurs.
+fn clutter(rel: &Path) -> bool {
+    let name = rel.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.starts_with("._")
+        || [".ds_store", "thumbs.db", "ehthumbs.db", "desktop.ini"].contains(&name.as_str())
+        || rel.iter().any(|part| part == "__MACOSX")
+}
+
+/// Fichiers d'un dossier : chemin à l'intérieur et taille.
+fn files_in(folder: &Path) -> Vec<(PathBuf, u64)> {
+    walkdir::WalkDir::new(folder)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| !e.file_type().is_dir())
+        .filter_map(|e| Some((e.path().strip_prefix(folder).ok()?.to_path_buf(), e.metadata().ok()?.len())))
+        .collect()
+}
+
+fn file_key(rel: &Path, size: u64) -> (String, u64) {
+    (rel.file_name().unwrap_or_default().to_string_lossy().to_lowercase(), size)
+}
+
+/// Le nom sans le « (2) » ajouté à une copie.
+fn unnumbered(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|n| n.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |x| x.0)
+}
+
+/// Le pack importé rangé dans ce dossier de la racine ; sinon c'est un dossier du dossier principal.
+fn imported(c: &Connection, folder: &Path) -> rusqlite::Result<Option<(i64, Option<i64>, String, String)>> {
+    c.query_row(
+        "SELECT p.id,p.owner_id,p.visibility,IFNULL(u.username,'') FROM packs p LEFT JOIN users u ON u.id=p.owner_id
+         WHERE p.source='up' AND p.dir=?1",
+        [folder.to_string_lossy()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .optional()
+}
+
+fn doubles(app: &App) -> Res<Vec<Double>> {
+    let library = app.library_dir();
+    let folders: Vec<(usize, PathBuf)> = walkdir::WalkDir::new(&library)
+        .min_depth(1)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            e.file_type().is_dir() && !name.starts_with('.') && name != "__MACOSX"
+        })
+        .filter_map(Result::ok)
+        .map(|e| (e.depth(), e.into_path()))
+        .collect();
+    let name_of = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut named: HashMap<String, Vec<(&Path, usize)>> = HashMap::new();
+    for (depth, path) in &folders {
+        named.entry(unpack::bare(&name_of(path))).or_default().push((path, *depth));
+    }
+    let mut out = Vec::new();
+    for (_, folder) in folders.iter().filter(|f| f.0 == 1) {
+        let name = name_of(folder);
+        let wanted = unnumbered(&name);
+        // « Kicks » ou « Drums » se retrouvent dans tous les packs : ce nom ne prouve rien.
+        if dedup::vague(wanted) {
+            continue;
+        }
+        let Some(others) = named.get(&unpack::bare(wanted)) else { continue };
+        let mine = files_in(folder);
+        // Entre deux dossiers de la racine, la copie numérotée ou la moins fournie s'efface.
+        let rank = |n: &str, count: usize| (unnumbered(n) == n, count, std::cmp::Reverse(n.to_lowercase()));
+        let mut best: Option<(usize, usize, u64, &Path)> = None;
+        for &(other, depth) in others {
+            if other.starts_with(folder) {
+                continue;
+            }
+            let theirs = files_in(other);
+            if depth == 1 && rank(&name_of(other), theirs.len()) < rank(&name, mine.len()) {
+                continue;
+            }
+            let known: HashSet<(String, u64)> = theirs.iter().map(|(rel, size)| file_key(rel, *size)).collect();
+            let (mut same, mut extra, mut size) = (0, 0, 0);
+            for (rel, bytes) in mine.iter().filter(|f| !clutter(&f.0)) {
+                if known.contains(&file_key(rel, *bytes)) {
+                    same += 1;
+                    size += bytes;
+                } else {
+                    extra += 1;
+                }
+            }
+            if same > 0 && best.is_none_or(|b| same > b.0) {
+                best = Some((same, extra, size, other));
+            }
+        }
+        let Some((same, extra, size, into)) = best else { continue };
+        let c = app.db.lock().unwrap();
+        let from = imported(&c, folder)?;
+        let top = into.strip_prefix(&library).ok().and_then(|r| r.iter().next()).map(|n| library.join(n));
+        let to = match &top {
+            Some(top) => imported(&c, top)?,
+            None => continue,
+        };
+        // Réunir deux dossiers ne doit ni montrer un pack privé, ni en retirer un partagé aux autres.
+        let audience = |p: &Option<(i64, Option<i64>, String, String)>| match p {
+            Some((_, owner, visibility, _)) if visibility != "shared" => Some(*owner),
+            _ => None,
+        };
+        if audience(&from) != audience(&to) {
+            continue;
+        }
+        let owner = from.map_or_else(String::new, |p| p.3);
+        out.push(Double { name, folder: folder.clone(), into: into.to_path_buf(), owner, same, extra, size });
+    }
+    Ok(out)
+}
+
+pub async fn doubles_preview(State(app): State<Shared>, _: Admin) -> Res<Json<Value>> {
+    let rows = tokio::task::spawn_blocking(move || -> Res<Vec<Value>> {
+        let library = app.library_dir();
+        Ok(doubles(&app)?
+            .into_iter()
+            .map(|d| {
+                let into = d.into.strip_prefix(&library).unwrap_or(&d.into).iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/");
+                json!({ "name": d.name, "into": into, "owner": d.owner, "same": d.same, "extra": d.extra, "size": d.size })
+            })
+            .collect())
+    })
+    .await??;
+    Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+pub struct Folders {
+    names: Vec<String>,
+}
+
+/// Vide dans l'autre dossier, puis efface, les dossiers cochés que la recherche désigne encore.
+pub async fn doubles_apply(State(app): State<Shared>, Admin(me): Admin, origin: Origin, Json(chosen): Json<Folders>) -> Res<Json<Value>> {
+    let work = app.clone();
+    let (done, erased, moved, failed) = tokio::task::spawn_blocking(move || -> Res<(Vec<String>, usize, usize, Vec<String>)> {
+        let _library = work.scan.library.lock().unwrap();
+        let wanted: HashSet<String> = chosen.names.into_iter().collect();
+        let (mut done, mut erased, mut moved, mut failed) = (Vec::new(), 0, 0, Vec::new());
+        for double in doubles(&work)?.into_iter().filter(|d| wanted.contains(&d.name)) {
+            // Un nettoyage précédent peut avoir emporté l'un des deux.
+            if !double.folder.is_dir() || !double.into.is_dir() {
+                continue;
+            }
+            match absorb(&work, &double) {
+                Ok((gone, kept)) => {
+                    erased += gone;
+                    moved += kept;
+                    done.push(double.name);
+                }
+                Err(e) => failed.push(format!("{} ({})", double.name, e.1)),
+            }
+        }
+        Ok((done, erased, moved, failed))
+    })
+    .await??;
+    audit(&app, Some((me.id, &me.username)), "doubles", &done.join(", "), &origin.address());
+    scan::request(&app, false);
+    Ok(Json(json!({ "removed": done.len(), "erased": erased, "moved": moved, "failed": failed })))
+}
+
+/// Efface du dossier tout ce que l'autre possède à l'octet près, y déplace le reste, et retire le
+/// dossier vidé. Favoris, collections et projets suivent l'exemplaire gardé.
+fn absorb(app: &Shared, double: &Double) -> Res<(usize, usize)> {
+    let library = app.library_dir();
+    let slashed = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    let inside = double.into.strip_prefix(&library).unwrap_or(&double.into);
+    let top = inside.iter().next().unwrap_or_default().to_string_lossy().into_owned();
+    let mut theirs: HashMap<(String, u64), Vec<PathBuf>> = HashMap::new();
+    for (rel, size) in files_in(&double.into) {
+        theirs.entry(file_key(&rel, size)).or_default().push(rel);
+    }
+    let mine = files_in(&double.folder);
+    let (from, to) = {
+        let c = app.db.lock().unwrap();
+        (imported(&c, &double.folder)?.map(|p| p.0), imported(&c, &library.join(&top))?.map(|p| p.0))
+    };
+    // Début des chemins indexés de chaque côté : un pack importé y porte son identifiant.
+    let (from_root, from_base) = match from {
+        Some(id) => ("up", id.to_string()),
+        None => ("lib", double.name.clone()),
+    };
+    let (to_root, to_base) = match to {
+        Some(id) => {
+            let rest = slashed(&inside.iter().skip(1).collect::<PathBuf>());
+            ("up", if rest.is_empty() { id.to_string() } else { format!("{id}/{rest}") })
+        }
+        None => ("lib", slashed(inside)),
+    };
+    let (mut erased, mut moved) = (0, 0);
+    for (rel, size) in mine {
+        let source = double.folder.join(&rel);
+        if clutter(&rel) {
+            std::fs::remove_file(&source)?;
+            continue;
+        }
+        let twin = theirs
+            .get(&file_key(&rel, size))
+            .and_then(|found| found.iter().find(|other| same_content(&source, &double.into.join(other))));
+        let kept = match twin {
+            Some(other) => {
+                std::fs::remove_file(&source)?;
+                erased += 1;
+                other.clone()
+            }
+            None => {
+                let dest = unique(double.into.join(&rel));
+                std::fs::create_dir_all(dest.parent().unwrap())?;
+                storage::move_path(&source, &dest)?;
+                moved += 1;
+                dest.strip_prefix(&double.into).unwrap_or(&rel).to_path_buf()
+            }
+        };
+        // La base suit fichier par fichier : une interruption ne laisse rien de décalé.
+        let mut c = app.db.lock().unwrap();
+        let tx = c.transaction()?;
+        let found = |root: &str, path: &str| -> rusqlite::Result<Option<(i64, i64, i64)>> {
+            tx.query_row("SELECT id,size,mtime FROM samples WHERE root=?1 AND rel_path=?2", params![root, path], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()
+        };
+        let old = found(from_root, &format!("{from_base}/{}", slashed(&rel)))?;
+        let now = format!("{to_base}/{}", slashed(&kept));
+        let there = found(to_root, &now)?;
+        match (old, there) {
+            (Some((gone, ..)), Some((stays, ..))) => {
+                hand_over(&tx, gone, stays)?;
+                tx.execute("DELETE FROM samples WHERE id=?1", [gone])?;
+            }
+            (Some((sample, size, mtime)), None) => {
+                let pack = match to {
+                    Some(id) => id,
+                    None => scan::lib_pack(&tx, &top)?,
+                };
+                let (folder, filename) = now.rsplit_once('/').unwrap_or(("", &now));
+                tx.execute(
+                    "UPDATE samples SET pack_id=?2, root=?3, rel_path=?4, folder=?5, filename=?6 WHERE id=?1",
+                    params![sample, pack, to_root, now, folder, filename],
+                )?;
+                // Relit le classement tiré des noms, sans toucher à ce qui a été corrigé à la main.
+                scan::upsert(&tx, pack, to_root, &Found { rel: now.clone(), size, mtime })?;
+            }
+            _ => {}
+        }
+        tx.commit()?;
+    }
+    prune(&double.folder);
+    let c = app.db.lock().unwrap();
+    match from {
+        Some(id) => c.execute("DELETE FROM packs WHERE id=?1 AND id NOT IN (SELECT pack_id FROM samples)", [id])?,
+        None => c.execute(
+            "DELETE FROM packs WHERE source='lib' AND name=?1 AND id NOT IN (SELECT pack_id FROM samples)",
+            [&double.name],
+        )?,
+    };
+    if let Some(id) = to {
+        c.execute("UPDATE packs SET cover=?2 WHERE id=?1", params![id, covers::find(&library.join(&top))])?;
+    }
+    Ok((erased, moved))
+}
+
+/// Ce qui visait un fichier effacé vise désormais l'exemplaire gardé.
+fn hand_over(c: &Connection, gone: i64, stays: i64) -> rusqlite::Result<()> {
+    for table in ["favorites", "collection_items", "project_meta"] {
+        c.execute(&format!("UPDATE OR IGNORE {table} SET sample_id=?2 WHERE sample_id=?1"), params![gone, stays])?;
+    }
+    Ok(())
 }
 
 /* ---------- projets d'autres logiciels ---------- */

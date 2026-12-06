@@ -600,8 +600,52 @@
           button('Enregistrer les genres détectés', () => send({ adopt_genre: true })),
           button('Enregistrer les constructeurs reconnus', () => send({ adopt_vendor: true })))),
       panel('', h('div', { className: 'row bar' }, search, missing), count, body),
+      me.is_admin && doubleFolders(),
       me.is_admin && compilations(),
     ].filter(Boolean);
+  }
+
+  // Dossiers de la racine déjà rangés ailleurs sous le même nom.
+  function doubleFolders() {
+    const list = h('div', { style: 'margin-top:8px' });
+    const search = async () => {
+      list.replaceChildren(h('p', { className: 'dim' }, 'Recherche…'));
+      const found = await api('/api/admin/doubles').catch((e) => { list.replaceChildren(); throw e; });
+      if (!found.length) return list.replaceChildren(h('p', {}, 'Aucun dossier en double à la racine.'));
+      const chosen = new Set(found.filter((f) => !f.extra).map((f) => f.name));
+      const clean = button('', async () => {
+        const picked = found.filter((f) => chosen.has(f.name));
+        const moved = picked.reduce((n, f) => n + f.extra, 0);
+        if (!confirm(`Nettoyer ${plural(picked.length, 'dossier')} de la racine du serveur ? Les fichiers identiques à ceux de l’autre dossier sont effacés${moved ? `, ${plural(moved, 'autre fichier y est déplacé', 'autres fichiers y sont déplacés')}` : ''}, puis le dossier disparaît. Pas de retour en arrière.`)) return;
+        const done = await api('/api/admin/doubles', 'POST', { names: [...chosen] });
+        toast(`${plural(done.removed, 'dossier nettoyé', 'dossiers nettoyés')} · ${plural(done.erased, 'doublon effacé', 'doublons effacés')}`);
+        await libraryChanged();
+        watchScan();
+        await search();
+        if (done.failed.length) list.prepend(h('p', { className: 'notice warn' }, `Nettoyage interrompu : ${done.failed.join(' ; ')}`));
+      }, { className: 'danger' });
+      const count = () => {
+        const size = found.filter((f) => chosen.has(f.name)).reduce((n, f) => n + f.size, 0);
+        clean.textContent = `Nettoyer ${plural(chosen.size, 'dossier coché', 'dossiers cochés')} · ${fmtSize(size)} en double`;
+        clean.disabled = !chosen.size;
+      };
+      const boxes = found.map((f) => {
+        const box = h('input', { type: 'checkbox', checked: !f.extra, onchange: () => { box.checked ? chosen.add(f.name) : chosen.delete(f.name); count(); } });
+        return [box, f, h('label', { className: 'check' }, box, h('span', {}, h('b', {}, f.name),
+          h('small', { className: 'dim block' }, [`gardé dans ${f.into}`, plural(f.same, 'fichier identique', 'fichiers identiques'),
+            f.extra ? `${plural(f.extra, 'fichier', 'fichiers')} seulement ici, à déplacer` : 'rien d’autre dedans', f.owner && `importé par ${f.owner}`, fmtSize(f.size)].filter(Boolean).join(' · '))))];
+      });
+      const all = (checked) => () => {
+        for (const [box, f] of boxes) { box.checked = checked; checked ? chosen.add(f.name) : chosen.delete(f.name); }
+        count();
+      };
+      count();
+      list.replaceChildren(h('div', { className: 'row' }, button('Tout cocher', all(true)), button('Tout décocher', all(false))),
+        h('div', { className: 'pick-list' }, ...boxes.map((b) => b[2])), h('div', { className: 'row' }, clean));
+    };
+    return panel('Dossiers en double à la racine',
+      h('p', {}, 'Cherche les dossiers de la racine du dossier principal déjà présents sous le même nom dans un autre dossier. L’exemplaire de l’autre dossier est gardé. Un fichier n’est effacé que s’il y existe à l’identique ; les autres y sont déplacés. Rien ne bouge avant ta confirmation.'),
+      h('div', { className: 'row' }, button('Chercher', search)), list);
   }
 
   // Dossiers du dossier principal qui contiennent d'autres packs.

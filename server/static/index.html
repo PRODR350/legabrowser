@@ -161,7 +161,19 @@
       <button id="more" hidden>Afficher plus</button>
     </section>
 
-    <section id="view-packs" hidden><h2>Packs</h2><div id="packs" class="cards"></div></section>
+    <section id="view-packs" hidden>
+      <div class="packs-head">
+        <h2>Packs <small id="packs-count"></small></h2>
+        <div class="packs-tools">
+          <div class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="packs-q" type="search" placeholder="Filtrer les packs : nom, constructeur, genre…" title="Raccourci : /" autocomplete="off"></div>
+          <select id="packs-genre" aria-label="Genre"><option value="">Tous les genres</option></select>
+          <select id="packs-sort" aria-label="Ordre des packs"><option value="name">Nom A → Z</option><option value="new">Plus récents</option><option value="count">Plus de fichiers</option><option value="size">Plus lourds</option><option value="maker">Constructeur</option></select>
+          <div class="seg" role="group" aria-label="Affichage"><button type="button" data-layout="grid" title="Galerie">Galerie</button><button type="button" data-layout="list" title="Liste">Liste</button></div>
+        </div>
+      </div>
+      <div id="packs" class="cards"></div>
+      <button id="packs-more" type="button" hidden>Afficher plus</button>
+    </section>
 
     <section id="view-artists" hidden>
       <h2>Artistes</h2>

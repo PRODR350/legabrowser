@@ -184,6 +184,7 @@ fn router(app: Shared) -> Router {
         .route("/api/admin/packs", get(admin::packs))
         .route("/api/admin/packs/bulk", post(admin::bulk))
         .route("/api/admin/tidy", get(tidy::preview).post(tidy::apply))
+        .route("/api/admin/doubles", get(tidy::doubles_preview).post(tidy::doubles_apply))
         .route("/api/admin/foreign-projects", get(tidy::foreign_preview).post(tidy::foreign_delete))
         .route("/api/status", get(status))
         .route("/api/scan", post(rescan))
