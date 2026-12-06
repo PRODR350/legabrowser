@@ -593,6 +593,9 @@
     return [
       h('datalist', { id: 'genre-list' }, data.genres.map((g) => new Option(g))),
       h('datalist', { id: 'vendor-list' }, data.vendors.map((v) => new Option(v))),
+      // Avant le tableau : sous des centaines de packs, ces boutons ne se voient plus.
+      me.is_admin && doubleFolders(),
+      me.is_admin && compilations(),
       panel('Étiqueter la sélection', h('p', {}, 'Seuls les champs remplis changent. Les mots-clés sont posés sur tous les fichiers des packs cochés.'),
         h('div', { className: 'fields' }, Object.values(fields).filter(Boolean)),
         h('div', { className: 'row' },
@@ -600,8 +603,6 @@
           button('Enregistrer les genres détectés', () => send({ adopt_genre: true })),
           button('Enregistrer les constructeurs reconnus', () => send({ adopt_vendor: true })))),
       panel('', h('div', { className: 'row bar' }, search, missing), count, body),
-      me.is_admin && doubleFolders(),
-      me.is_admin && compilations(),
     ].filter(Boolean);
   }
 
