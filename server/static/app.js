@@ -353,7 +353,8 @@ async function search(append = false, reuse = false) {
   nextPage.observe($('#more'));
   if (!append) {
     clearTimeout(warming);
-    warming = setTimeout(() => Sounds.prefetch(items.filter((s) => s.family === 'audio').slice(0, 4)), 200);
+    // Laisser le résultat s'afficher avant de lire des fichiers audio en arrière-plan.
+    warming = setTimeout(() => Sounds.prefetch(items.filter((s) => s.family === 'audio').slice(0, 2)), 500);
   }
   crumbs();
   markScope();
@@ -555,7 +556,8 @@ function ic(name) {
 }
 const fmtBpm = (b) => (b == null ? '—' : String(Math.round(b * 10) / 10));
 
-const coverImage = (pack, className) => h('img', { className, src: `/api/packs/${pack}/cover`, alt: '', loading: 'lazy', draggable: false, onerror: (e) => e.target.remove() });
+const coverRevision = new Map();
+const coverImage = (pack, className) => h('img', { className, src: `/api/packs/${pack}/cover${coverRevision.has(pack) ? `?v=${coverRevision.get(pack)}` : ''}`, alt: '', loading: 'lazy', draggable: false, onerror: (e) => e.target.remove() });
 
 // Les formes d'onde ne sont dessinées qu'à l'approche de l'écran.
 const waveSight = new IntersectionObserver((seen) => {
@@ -622,7 +624,7 @@ function row(s, index) {
   el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a,input')) activate(index); });
   // Le son commence à arriver dès que la souris s'arrête sur la ligne : le clic le trouve prêt.
   let hover;
-  el.addEventListener('pointerenter', () => (hover = setTimeout(() => Sounds.warm(s), 60)));
+  el.addEventListener('pointerenter', () => (hover = setTimeout(() => Sounds.warm(s), 120)));
   el.addEventListener('pointerleave', () => clearTimeout(hover));
   el.addEventListener('pointerdown', () => Sounds.warm(s));
   draggableFile(el, s, () => targets(s));

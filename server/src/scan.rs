@@ -337,7 +337,9 @@ pub fn check_presence(app: &App) -> anyhow::Result<()> {
 fn analyze_pending(app: &App) {
     let pending: Vec<(i64, String, String, String, String)> = {
         let c = app.db.lock().unwrap();
-        let mut st = match c.prepare("SELECT id,root,rel_path,family,ext FROM samples WHERE status=0") {
+        // Les fichiers absents restent en attente jusqu'à leur retour. Tenter de les décoder
+        // produisait une erreur et une tentative de réparation pour chacun d'eux à chaque scan.
+        let mut st = match c.prepare("SELECT id,root,rel_path,family,ext FROM samples WHERE status=0 AND missing=0") {
             Ok(s) => s,
             Err(e) => return eprintln!("analyse: {e}"),
         };
@@ -360,9 +362,12 @@ fn analyze_pending(app: &App) {
                         inspect_one(app, *id, &path, rel, ext)
                     };
                     if let Err(e) = done {
-                        eprintln!("analyse {rel}: {e:#}");
                         // Disparu en cours de route (disque débranché) : absent, pas illisible.
-                        let state = if path.is_file() { "status=2" } else { "missing=1" };
+                        let present = path.is_file();
+                        if present {
+                            eprintln!("analyse {rel}: {e:#}");
+                        }
+                        let state = if present { "status=2" } else { "missing=1" };
                         let c = app.db.lock().unwrap();
                         let _ = c.execute(&format!("UPDATE samples SET {state} WHERE id=?1"), [id]);
                     }
@@ -471,4 +476,70 @@ fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_import_waits_until_its_file_returns() {
+        let base = std::env::temp_dir().join(format!("legabrowser-scan-{}", crate::auth::random_token()));
+        let pack_dir = base.join("library").join("Kit");
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        std::fs::create_dir_all(data_dir.join("preview")).unwrap();
+        let cfg = crate::Config {
+            library_dir: base.join("library"),
+            data_dir: data_dir.clone(),
+            allow_registration: true,
+            secure_cookie: false,
+            max_upload: 1 << 20,
+            ignore_ip_rules: false,
+        };
+        let app = App::new(cfg, crate::db::open(&data_dir.join("legasplice.db")).unwrap());
+        let id = {
+            let c = app.db.lock().unwrap();
+            c.execute(
+                "INSERT INTO packs(source,name,created_at,dir) VALUES('up','Kit',0,?1)",
+                [pack_dir.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            let id = c.last_insert_rowid();
+            upsert(&c, id, "up", &Found { rel: format!("{id}/kick.wav"), size: 8_864, mtime: 0 }).unwrap();
+            id
+        };
+
+        check_presence(&app).unwrap();
+        analyze_pending(&app);
+        let state: (i64, i64) = app.db.lock().unwrap().query_row(
+            "SELECT status,missing FROM samples WHERE pack_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(state, (0, 1));
+        assert_eq!(app.scan.total.load(SeqCst), 0);
+
+        let spec = hound::WavSpec {
+            channels: 1, sample_rate: 44_100, bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(pack_dir.join("kick.wav"), spec).unwrap();
+        for _ in 0..4_410 {
+            writer.write_sample(0i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        check_presence(&app).unwrap();
+        analyze_pending(&app);
+        let state: (i64, i64) = app.db.lock().unwrap().query_row(
+            "SELECT status,missing FROM samples WHERE pack_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(state, (1, 0));
+        assert_eq!(app.scan.total.load(SeqCst), 1);
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

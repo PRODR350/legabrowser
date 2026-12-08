@@ -2,17 +2,21 @@
 /* Lecteur des samples : un fichier déjà décodé part sans délai et boucle à l'échantillon près.
    Tant qu'il n'est pas arrivé, la balise audio le lit au fil du téléchargement. */
 const Sounds = (() => {
-  const MAX_FILE = 16 << 20, CACHE_BYTES = 256 << 20, BATCH_BYTES = 12 << 20;
+  // Les sons longs sont lus en streaming : les décoder et les étirer sur le fil UI bloque la liste.
+  const MAX_FILE = 4 << 20, MAX_SECONDS = 12, CACHE_BYTES = 48 << 20, BATCH_BYTES = 4 << 20;
   const cache = new Map();   // adresse → fichier décodé ou en cours de chargement, le plus ancien en tête
   let context = null, output = null, level = 1, queue = [], running = 0;
   let held = false;          // le son demandé n'est pas encore là : les préchargements attendent
 
-  const plain = (s) => `/api/samples/${s.id}/audio?preview=1`;
-  // La taille dans l'adresse la change quand le fichier change : le navigateur peut alors la garder en cache.
-  // Elle diffère aussi de celle de la balise audio : sur une même adresse, l'une attendrait la fin de l'autre.
-  const url = (s) => `${plain(s)}&v=${s.size}`;
+  // Taille et date distinguent aussi un fichier remplacé par un autre de même taille.
+  const version = (s) => `${s.size}-${s.mtime ?? 0}`;
+  // La balise et le décodeur ont deux adresses : leurs chargements peuvent avancer séparément.
+  const plain = (s) => `/api/samples/${s.id}/audio?preview=1&v=${version(s)}&stream=1`;
+  const url = (s) => `/api/samples/${s.id}/audio?preview=1&v=${version(s)}`;
   // Les longs morceaux restent lus au fil de l'eau : les décoder en entier coûterait trop de mémoire.
-  const fits = (s) => s.family === 'audio' && s.size <= MAX_FILE && (s.duration == null ? s.size <= 4 << 20 : s.duration <= 120);
+  const fits = (s) => s.family === 'audio' && s.size <= MAX_FILE
+    && (s.duration == null ? s.size <= (1 << 20) : s.duration <= MAX_SECONDS);
+  const bufferBytes = (buffer) => buffer.length * buffer.numberOfChannels * 4;
 
   function audioOut() {
     if (!context) {
@@ -46,7 +50,7 @@ const Sounds = (() => {
     e.done = readSound(context, key, options)
       .then((buffer) => {
         e.buffer = buffer;
-        e.bytes = buffer.length * buffer.numberOfChannels * 4;
+        e.bytes = bufferBytes(buffer);
         trim();
         return buffer;
       })
@@ -63,7 +67,24 @@ const Sounds = (() => {
   /** Remplace la liste d'attente des préchargements, dans la limite d'un volume raisonnable. */
   function prefetch(list) {
     let bytes = 0;
-    queue = list.filter((s) => fits(s) && !cache.has(url(s)) && (bytes += s.size) <= BATCH_BYTES);
+    queue = [];
+    for (const s of list) {
+      if (!fits(s) || cache.has(url(s)) || queue.some((x) => url(x) === url(s)) || bytes + s.size > BATCH_BYTES) continue;
+      queue.push(s);
+      bytes += s.size;
+    }
+    pump();
+  }
+  /** Le survol a priorité sur les voisins, sans ouvrir de téléchargements supplémentaires. */
+  function warm(s) {
+    if (held || !fits(s) || cache.has(url(s))) return;
+    let bytes = s.size;
+    queue = [s, ...queue.filter((x) => url(x) !== url(s))].filter((x, i) => {
+      if (!i) return true;
+      if (bytes + x.size > BATCH_BYTES) return false;
+      bytes += x.size;
+      return true;
+    });
     pump();
   }
   function release() {
@@ -84,15 +105,15 @@ const Sounds = (() => {
      `wrap` fait se raccorder la fin sur le début, pour qu'une boucle reste sans couture. */
   function stretch(input, rate, wrap) {
     const n = input.length, m = Math.max(1, Math.round(n / rate));
-    const size = 2 * Math.round(input.sampleRate * 0.015), reach = size / 2;
+    const size = 2 * Math.max(32, Math.round(input.sampleRate * 0.010)), reach = size / 2;
     const frames = Math.max(1, Math.round(m / (size / 2))), hop = m / frames;
     const channels = Array.from({ length: input.numberOfChannels }, (_, c) => input.getChannelData(c));
     const mix = new Float32Array(n);
     for (const data of channels) for (let i = 0; i < n; i++) mix[i] += data[i];
-    const at = (i) => (wrap ? ((i % n) + n) % n : Math.min(n - 1, Math.max(0, i)));
+    const at = wrap ? (i) => ((i % n) + n) % n : (i) => (i < 0 ? 0 : i >= n ? n - 1 : i);
     const alike = (a, b) => {
       let dot = 0, energy = 1e-9;
-      for (let i = 0; i < size / 2; i += 4) {
+      for (let i = 0; i < size / 2; i += 8) {
         const v = mix[at(a + i)];
         dot += v * mix[at(b + i)];
         energy += v * v;
@@ -143,7 +164,11 @@ const Sounds = (() => {
     function rendered() {
       if (speed === 1) return entry.buffer;
       const key = `${speed.toFixed(4)}:${repeats()}`;
-      if (entry.stretched?.key !== key) entry.stretched = { key, buffer: stretch(entry.buffer, speed, repeats()) };
+      if (entry.stretched?.key !== key) {
+        entry.stretched = { key, buffer: stretch(entry.buffer, speed, repeats()) };
+        entry.bytes = bufferBytes(entry.buffer) + bufferBytes(entry.stretched.buffer);
+        trim();
+      }
       return entry.stretched.buffer;
     }
     const bounds = (buffer) => (region ? [region[0] * buffer.duration, region[1] * buffer.duration] : [0, buffer.duration]);
@@ -249,7 +274,8 @@ const Sounds = (() => {
     media.addEventListener('playing', () => {
       heard = true;
       // Le décodage ne commence qu'une fois le son parti : il ne lui dispute pas le débit.
-      if (!buffered && !entry && fits(sample)) entry = fetchSound(sample, false);
+      // Une écoute simple est déjà fluide en streaming ; le tampon sert surtout aux boucles.
+      if (!buffered && !entry && fits(sample) && repeats()) entry = fetchSound(sample, false);
       const mine = sample;
       if (entry && !entry.buffer) entry.done.finally(() => sample === mine && release());
       else release();
@@ -258,7 +284,7 @@ const Sounds = (() => {
     });
     media.addEventListener('error', () => {
       // Format refusé par la balise audio : le serveur en prépare une version qu'elle lira.
-      if (sample && [3, 4].includes(media.error?.code) && media.src.endsWith('/audio?preview=1')) {
+      if (sample && [3, 4].includes(media.error?.code) && media.src.endsWith(plain(sample))) {
         media.src = `${plain(sample)}&repair=1`;
         if (!buffered && started) media.play().catch(() => {});
         return;
@@ -329,13 +355,26 @@ const Sounds = (() => {
       },
       loop: {
         get: () => looping,
-        set: (v) => { keepPlace(() => (looping = v)); media.loop = v; },
+        set: (v) => {
+          keepPlace(() => (looping = v));
+          media.loop = v;
+          if (v && started && !buffered && !entry && fits(sample)) {
+            giveWay(url(sample));
+            entry = fetchSound(sample, false);
+          }
+        },
       },
       region: {
         get: () => region,
         set: (v) => {
           keepPlace(() => (region = v));
-          if (v && started && !buffered && entry?.buffer) takeOver(v[0], 0);
+          if (v && started && !buffered) {
+            if (entry?.buffer) takeOver(v[0], 0);
+            else if (!entry && fits(sample)) {
+              giveWay(url(sample));
+              entry = fetchSound(sample, false);
+            }
+          }
         },
       },
       playbackRate: {
@@ -362,5 +401,5 @@ const Sounds = (() => {
     return self;
   }
 
-  return { player, prefetch, warm: (s) => { if (fits(s)) fetchSound(s, true); }, stretch, output: audioOut };
+  return { player, prefetch, warm, stretch, output: audioOut };
 })();

@@ -151,7 +151,7 @@
         { key: 'lockout_minutes', label: 'Durée du blocage (minutes)', type: 'number', min: 1 },
       ]),
       settingsForm('Réseau', `Ton adresse actuelle : ${data.your_ip || 'inconnue'}. La machine du serveur reste toujours admise ; en secours, la variable LS_IGNORE_IP_RULES=1 ignore la liste.${data.ip_rules_ignored ? ' Elle est active : la liste n’est pas appliquée.' : ''}`, s, [
-        { key: 'ip_allow', label: 'Adresses et réseaux autorisés', type: 'area', rows: 4, placeholder: '192.168.1.0/24\n10.8.0.0/16', hint: 'Un par ligne ; vide : tout le monde' },
+        { key: 'ip_allow', label: 'Adresses et réseaux autorisés', type: 'area', rows: 4, placeholder: '192.168.1.0/24\n10.242.0.0/16', hint: 'Un par ligne ; vide : tout le monde' },
         { key: 'trust_proxy', label: 'Le serveur est derrière un proxy local (lire X-Forwarded-For)', type: 'check' },
       ]),
       settingsForm('Journal', 'Connexions, imports et actions d’administration.', s, [
@@ -519,7 +519,21 @@
     async function send(change) {
       if (!picked.size) return toast('Coche au moins un pack');
       const done = await api('/api/admin/packs/bulk', 'POST', { ids: [...picked], ...change });
-      toast(`${plural(done.updated, 'pack mis à jour', 'packs mis à jour')}${done.files ? `, ${plural(done.files, 'fichier étiqueté', 'fichiers étiquetés')}` : ''}`);
+      toast(`${plural(done.updated, 'pack mis à jour', 'packs mis à jour')}${done.files ? `, ${plural(done.files, 'fichier étiqueté', 'fichiers étiquetés')}` : ''}${change.infer_samples ? `, ${plural(done.classified, 'sample reclassé', 'samples reclassés')}` : ''}`);
+      await libraryChanged();
+      await loadAdmin();
+    }
+    async function uploadCover(pack, file) {
+      if (!file) return;
+      const response = await fetch(`/api/admin/packs/${pack.id}/cover`, { method: 'PUT', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' } });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (response.status === 401 && me) showAuth();
+        throw new Error(result?.error || `Erreur ${response.status}`);
+      }
+      answers.clear();
+      coverRevision.set(pack.id, Date.now());
+      toast(`${pack.name} : cover enregistrée à la racine du pack`);
       await libraryChanged();
       await loadAdmin();
     }
@@ -568,17 +582,19 @@
       } });
       const rows = shown.map((p) => {
         const box = h('input', { type: 'checkbox', checked: picked.has(p.id), 'aria-label': p.name, onchange: () => { box.checked ? picked.add(p.id) : picked.delete(p.id); total(); } });
+        const image = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/gif,image/bmp', hidden: true, 'aria-label': `Cover de ${p.name}`, onchange: guard(() => uploadCover(p, image.files?.[0])) });
         boxes.push(box);
         return [
           box,
-          h('div', {}, h('b', {}, p.name), h('small', { className: 'dim block' }, [p.owner || (p.source === 'lib' ? 'dossier principal' : ''), p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')), packPlace(places.get(p.id))),
+          h('div', { className: 'row nowrap' }, h('span', { className: 'thumb' }, p.cover && coverImage(p.id)), h('span', {}, h('b', {}, p.name), h('small', { className: 'dim block' }, [p.owner || (p.source === 'lib' ? 'dossier principal' : ''), p.visibility === 'private' && 'privé'].filter(Boolean).join(' · ')), packPlace(places.get(p.id)))),
           p.genre ? p.genre : p.genres.length ? h('i', { className: 'dim', title: 'Détecté dans les noms' }, p.genres.join(', ')) : badge('manquant', 'warn'),
           p.vendor ? p.vendor : p.maker ? h('i', { className: 'dim', title: 'Reconnu dans le nom' }, p.maker) : badge('manquant', 'warn'),
           p.tags.length ? h('div', { className: 'tags' }, p.tags.map((t) => badge(t)), h('small', { className: 'dim' }, `${p.tagged}/${p.count}`)) : badge('aucun', 'warn'),
           String(p.count),
           h('div', { className: 'row nowrap' },
             button(ear?.pack.id === p.id ? 'Fermer' : '▶ Écouter', () => listen(p), { className: ear?.pack.id === p.id ? 'primary' : '' }),
-            button('Modifier', () => edit(p.id))),
+            button('Modifier', () => edit(p.id)),
+            image, button(p.cover ? 'Changer la cover' : 'Ajouter une cover', () => image.click())),
         ];
       });
       body.replaceChildren(table([all, 'Pack', 'Genre', 'Constructeur', 'Mots-clés', 'Fichiers', ''], rows, 'Aucun pack ne correspond.'));
@@ -601,7 +617,8 @@
         h('div', { className: 'row' },
           button('Appliquer à la sélection', apply, { className: 'primary' }),
           button('Enregistrer les genres détectés', () => send({ adopt_genre: true })),
-          button('Enregistrer les constructeurs reconnus', () => send({ adopt_vendor: true })))),
+          button('Enregistrer les constructeurs reconnus', () => send({ adopt_vendor: true })),
+          button('Reclasser les samples depuis noms et dossiers', () => send({ infer_samples: true })))),
       panel('', h('div', { className: 'row bar' }, search, missing), count, body),
     ].filter(Boolean);
   }
@@ -714,7 +731,7 @@
   /* ---------- journal ---------- */
   const ACTIONS = {
     login: 'Connexion', login_failed: 'Connexion ratée', login_refused: 'Connexion refusée', register: 'Inscription', password: 'Mot de passe',
-    upload: 'Import', download: 'Téléchargement', pack_edit: 'Pack modifié', pack_delete: 'Pack supprimé', pack_bulk: 'Étiquetage', settings: 'Réglages',
+    upload: 'Import', download: 'Téléchargement', pack_edit: 'Pack modifié', pack_cover: 'Cover modifiée', pack_delete: 'Pack supprimé', pack_bulk: 'Étiquetage', settings: 'Réglages',
     user_add: 'Compte créé', user_edit: 'Compte modifié', user_delete: 'Compte supprimé', user_sign_out: 'Déconnexion forcée', invite_add: 'Invitation créée',
     invite_delete: 'Invitation retirée', maintenance: 'Entretien', backup: 'Sauvegarde', vendor_add: 'Constructeur ajouté', vendor_edit: 'Constructeur modifié', vendor_delete: 'Constructeur retiré',
   };

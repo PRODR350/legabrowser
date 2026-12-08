@@ -6,7 +6,8 @@ use crate::error::{bad, forbidden, not_found, AppError, Res};
 use crate::policy::{self, audit, Origin, Settings};
 use crate::samples::{attachment, serve};
 use crate::search::Sql;
-use crate::{meta, packs, scan, Shared};
+use crate::{covers, meta, packs, scan, Shared};
+use axum::body::Bytes;
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, request::Parts, Extensions, HeaderMap};
 use axum::response::Response;
@@ -14,6 +15,7 @@ use axum::Json;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path as FsPath;
 
@@ -507,7 +509,7 @@ fn taggable(c: &Connection, user: &User) -> Res<Vec<Tagged>> {
     let rows = c
         .prepare(&format!(
             "SELECT p.id,p.name,p.source,p.genre,p.vendor,p.visibility,p.owner_id,u.username,
-                    COUNT(s.id),IFNULL(SUM(s.tags<>''),0)
+                    COUNT(s.id),IFNULL(SUM(s.tags<>''),0),p.cover<>''
              FROM packs p LEFT JOIN users u ON u.id=p.owner_id LEFT JOIN samples s ON s.pack_id=p.id
              WHERE {} GROUP BY p.id ORDER BY p.name COLLATE NOCASE",
             sql.where_sql()
@@ -523,6 +525,7 @@ fn taggable(c: &Connection, user: &User) -> Res<Vec<Tagged>> {
                 "maker": packs::maker(&vendor, &name, &known),
                 "visibility": r.get::<_, String>(5)?, "owner_id": owner, "owner": r.get::<_, Option<String>>(7)?,
                 "count": r.get::<_, i64>(8)?, "tagged": r.get::<_, i64>(9)?,
+                "cover": r.get::<_, bool>(10)?,
                 "tags": top.iter().take(8).map(|t| t.0).collect::<Vec<_>>(),
             });
             Ok(Tagged { id, name, genre, vendor, owner, row })
@@ -562,6 +565,8 @@ pub struct Bulk {
     adopt_genre: bool,
     /// Remplit un constructeur vide avec celui reconnu dans le nom.
     adopt_vendor: bool,
+    /// Recalcule catégorie, type, mots-clés issus des dossiers/noms et genre de chaque sample.
+    infer_samples: bool,
 }
 
 fn clean_tags(tags: &[String]) -> Vec<String> {
@@ -599,6 +604,39 @@ fn retag(c: &Connection, pack: i64, add: &[String], remove: &[String]) -> rusqli
     Ok(changed)
 }
 
+/// Recalcule les métadonnées automatiques d'un pack sans toucher aux corrections manuelles.
+/// Le genre doit aussi suivre une modification de genre du pack, même sans reclassement complet.
+fn refresh_samples(c: &Connection, pack: i64, name: &str, genre: &str, infer: bool) -> rusqlite::Result<usize> {
+    let rows: Vec<(i64, String, String, Option<f64>)> = c
+        .prepare_cached("SELECT id,rel_path,family,duration FROM samples WHERE pack_id=?1")?
+        .query_map([pack], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, rel, family, duration) in &rows {
+        let inner = rel.split_once('/').map_or(rel.as_str(), |x| x.1);
+        let sample_genre = meta::sample_genre(name, genre, inner);
+        if infer {
+            let m = meta::parse(&meta::sorting_path(name, rel));
+            let named = m.kind.filter(|_| family == "audio");
+            let kind = named.or_else(|| duration.filter(|_| family == "audio").map(|d| meta::kind_from_duration(d, m.category)));
+            let kind_src = kind.map(|_| if named.is_some() { "file" } else { "audio" });
+            let tags = if m.tags.is_empty() { String::new() } else { format!(",{},", m.tags.join(",")) };
+            c.prepare_cached(
+                "UPDATE samples SET genre=?2,
+                    category=CASE WHEN category_src='user' THEN category ELSE ?3 END,
+                    kind=CASE WHEN kind_src='user' THEN kind ELSE ?4 END,
+                    kind_src=CASE WHEN kind_src='user' THEN kind_src ELSE ?5 END,
+                    tags=CASE WHEN tags_src='user' THEN tags ELSE ?6 END
+                 WHERE id=?1",
+            )?
+            .execute(params![id, sample_genre, m.category, kind, kind_src, tags])?;
+        } else {
+            c.prepare_cached("UPDATE samples SET genre=?2 WHERE id=?1 AND genre<>?2")?
+                .execute(params![id, sample_genre])?;
+        }
+    }
+    Ok(rows.len())
+}
+
 pub async fn bulk(State(app): State<Shared>, user: User, origin: Origin, Json(b): Json<Bulk>) -> Res<Json<Value>> {
     user.need("edit_all")?;
     if b.ids.is_empty() || b.ids.len() > 2000 {
@@ -612,7 +650,7 @@ pub async fn bulk(State(app): State<Shared>, user: User, origin: Origin, Json(b)
     }
     let clip = |s: &str| s.trim().chars().take(60).collect::<String>();
     let (add, remove) = (clean_tags(&b.add_tags), clean_tags(&b.remove_tags));
-    let (updated, files) = {
+    let (updated, files, classified) = {
         let mut db = app.db.lock().unwrap();
         let tx = db.transaction()?;
         if let Some(owner) = b.owner {
@@ -621,13 +659,13 @@ pub async fn bulk(State(app): State<Shared>, user: User, origin: Origin, Json(b)
         let known = packs::vendors(&tx)?;
         let detected = packs::detected_genres(&tx)?;
         let allowed = taggable(&tx, &user)?;
-        let (mut updated, mut files) = (0, 0);
+        let (mut updated, mut files, mut classified) = (0, 0, 0);
         for pack in allowed.iter().filter(|p| b.ids.contains(&p.id)) {
             let mut genre = b.genre.as_deref().map(clip);
             if genre.is_none() && b.adopt_genre && pack.genre.is_empty() {
                 genre = detected.get(&pack.id).and_then(|g| g.first().cloned());
             }
-            if let Some(genre) = genre {
+            if let Some(genre) = &genre {
                 tx.execute("UPDATE packs SET genre=?2 WHERE id=?1", params![pack.id, genre])?;
             }
             let mut vendor = b.vendor.as_deref().map(clip);
@@ -649,22 +687,77 @@ pub async fn bulk(State(app): State<Shared>, user: User, origin: Origin, Json(b)
             if !add.is_empty() || !remove.is_empty() {
                 files += retag(&tx, pack.id, &add, &remove)?;
             }
+            if b.infer_samples || genre.is_some() {
+                classified += refresh_samples(&tx, pack.id, &pack.name, genre.as_deref().unwrap_or(&pack.genre), b.infer_samples)?;
+            }
             updated += 1;
         }
         tx.commit()?;
-        (updated, files)
+        (updated, files, classified)
     };
     let names: BTreeMap<&str, bool> = [
         ("genre", b.genre.is_some() || b.adopt_genre),
         ("constructeur", b.vendor.is_some() || b.adopt_vendor),
         ("mots-clés", !add.is_empty() || !remove.is_empty()),
+        ("classement des samples", b.infer_samples),
         ("visibilité", b.visibility.is_some()),
         ("propriétaire", b.owner.is_some()),
     ]
     .into();
     let what: Vec<&str> = names.into_iter().filter(|n| n.1).map(|n| n.0).collect();
     audit(&app, Some((user.id, &user.username)), "pack_bulk", &format!("{updated} pack(s) : {}", what.join(", ")), &origin.address());
-    Ok(Json(json!({ "updated": updated, "files": files })))
+    Ok(Json(json!({ "updated": updated, "files": files, "classified": classified })))
+}
+
+/// Reçoit une image du PC et la place à la racine physique du pack.
+pub async fn upload_cover(State(app): State<Shared>, user: User, origin: Origin, Path(id): Path<i64>, data: Bytes) -> Res<Json<Value>> {
+    user.need("edit_all")?;
+    let ext = covers::uploaded_extension(&data).ok_or_else(|| bad("Cover : image JPEG, PNG, WebP, GIF ou BMP de 10 Mo maximum attendue"))?;
+    let digest = format!("{:x}", Sha256::digest(&data));
+    let filename = format!("{}{}.{}", covers::PERSONAL_PREFIX, &digest[..16], ext);
+    // Même ordre de verrouillage que l'analyse : dossier principal, puis base.
+    let _library_guard = app.scan.library.lock().unwrap();
+    let library = app.library_dir();
+    let (source, name, dir, owner, previous): (String, String, String, Option<i64>, String) = app.db.lock().unwrap()
+        .query_row("SELECT source,name,dir,owner_id,cover FROM packs WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?
+        .ok_or_else(not_found)?;
+    if !user.may_edit(owner) {
+        return Err(forbidden());
+    }
+    let folder = if source == "lib" {
+        library.join(&name)
+    } else if dir.is_empty() {
+        app.cfg.data_dir.join("uploads").join(id.to_string())
+    } else {
+        FsPath::new(&dir).to_path_buf()
+    };
+    if !folder.is_dir() {
+        return Err(bad("Dossier du pack introuvable sur le serveur"));
+    }
+    let target = folder.join(&filename);
+    let created = !target.is_file();
+    if created {
+        let temporary = folder.join(format!(".legasplice-cover-{}.tmp", crate::auth::random_token()));
+        std::fs::write(&temporary, &data)?;
+        if let Err(e) = std::fs::rename(&temporary, &target) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(e.into());
+        }
+    }
+    if let Err(e) = app.db.lock().unwrap().execute("UPDATE packs SET cover=?2 WHERE id=?1", params![id, filename]) {
+        if created {
+            let _ = std::fs::remove_file(&target);
+        }
+        return Err(e.into());
+    }
+    if previous != filename && previous.starts_with(covers::PERSONAL_PREFIX) && !previous.contains('/') && !previous.contains('\\') {
+        let _ = std::fs::remove_file(folder.join(previous));
+    }
+    audit(&app, Some((user.id, &user.username)), "pack_cover", &name, &origin.address());
+    Ok(Json(json!({ "cover": filename })))
 }
 
 /* ---------- constructeurs ---------- */
@@ -789,4 +882,82 @@ pub async fn delete_vendor(State(app): State<Shared>, user: User, origin: Origin
     app.db.lock().unwrap().execute("DELETE FROM vendors WHERE id=?1", [id])?;
     audit(&app, Some((user.id, &user.username)), "vendor_delete", &id.to_string(), &origin.address());
     Ok(Json(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(marker: u8) -> Bytes {
+        let mut data = vec![marker; 100];
+        data[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        data[12..16].copy_from_slice(b"IHDR");
+        Bytes::from(data)
+    }
+
+    #[tokio::test]
+    async fn personal_cover_is_written_at_pack_root_and_replaced() {
+        let base = std::env::temp_dir().join(format!("legasplice-cover-test-{}", auth::random_token()));
+        let folder = base.join("library").join("Kit");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        let cfg = crate::Config {
+            library_dir: base.join("library"), data_dir: base.join("data"),
+            allow_registration: false, secure_cookie: false, max_upload: 1 << 20,
+            ignore_ip_rules: false,
+        };
+        let db = db::open(&cfg.data_dir.join("legasplice.db")).unwrap();
+        db.execute("INSERT INTO packs(id,source,name,created_at) VALUES(7,'lib','Kit',0)", []).unwrap();
+        let app = std::sync::Arc::new(crate::App::new(cfg, db));
+        let user = User { id: 1, username: "admin".into(), is_admin: true, ..User::default() };
+        let origin = Origin { ip: None, agent: String::new() };
+        let first = image(1);
+        let saved = upload_cover(State(app.clone()), user.clone(), origin, Path(7), first.clone()).await
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let old = saved.0["cover"].as_str().unwrap().to_string();
+        assert_eq!(std::fs::read(folder.join(&old)).unwrap(), first);
+        let stored: String = app.db.lock().unwrap().query_row("SELECT cover FROM packs WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, old);
+
+        let second = image(2);
+        let saved = upload_cover(State(app.clone()), user, Origin { ip: None, agent: String::new() }, Path(7), second.clone()).await
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let new = saved.0["cover"].as_str().unwrap().to_string();
+        assert_ne!(new, old);
+        assert_eq!(std::fs::read(folder.join(&new)).unwrap(), second);
+        assert!(!folder.join(&old).exists());
+        assert_eq!(covers::find(&folder), new);
+        let stored: String = app.db.lock().unwrap().query_row("SELECT cover FROM packs WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, new);
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn reclassification_uses_names_without_overwriting_manual_edits() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE samples(
+                id INTEGER PRIMARY KEY, pack_id INTEGER, rel_path TEXT, family TEXT, duration REAL,
+                genre TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT 'autre', category_src TEXT,
+                kind TEXT, kind_src TEXT, tags TEXT NOT NULL DEFAULT '', tags_src TEXT
+            );
+            INSERT INTO samples(id,pack_id,rel_path,family,genre,category,category_src,kind,kind_src,tags,tags_src)
+                VALUES(1,7,'7/Loops/Lead Loop.wav','audio','','vocal','user','oneshot','user',',manual,','user');
+            INSERT INTO samples(id,pack_id,rel_path,family,genre)
+                VALUES(2,7,'7/One Shots/Kick 01.wav','audio','');",
+        )
+        .unwrap();
+        assert_eq!(refresh_samples(&c, 7, "Techno Tools", "House", true).unwrap(), 2);
+        let manual: (String, String, String, String) = c.query_row(
+            "SELECT genre,category,kind,tags FROM samples WHERE id=1", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).unwrap();
+        assert_eq!(manual, ("House".into(), "vocal".into(), "oneshot".into(), ",manual,".into()));
+        let inferred: (String, String, String, String) = c.query_row(
+            "SELECT genre,category,kind,tags FROM samples WHERE id=2", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).unwrap();
+        assert_eq!(inferred, ("House".into(), "kick".into(), "oneshot".into(), ",one shots,kick,oneshot,".into()));
+    }
 }

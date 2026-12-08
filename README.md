@@ -140,9 +140,10 @@ L'installeur le propose ; il s'ajoute aussi depuis **Réglages** de l'applicatio
 ## Fonctions
 
 - Dossier principal navigable ; le premier niveau de sous-dossiers forme les packs. Le panneau de gauche bascule entre **Tout**, **Samples** et **Presets**.
-- Pochettes : la meilleure image trouvée dans le pack (JPG, PNG, WEBP, GIF, BMP ; « cover », « artwork » ou le nom du pack en priorité). Pour un pack existant, relancer l'analyse.
+- Pochettes : la meilleure image trouvée dans le pack (JPG, PNG, WEBP, GIF, BMP ; « cover », « artwork » ou le nom du pack en priorité). Dans **Admin › Packs**, une image du PC peut remplacer la pochette ; elle est copiée à la racine du pack.
 - BPM, tonalité (code Camelot), type et catégorie lus dans les noms, sinon estimés à l'écoute. Les estimations peuvent se tromper : bouton ✎ pour corriger.
-- Recherche : nom, pack, tag, tonalité (et tonalités compatibles), BPM (avec ½ / ×2), type, catégorie, format, durée. Syntaxe : `key:Am bpm:120-130 pack:trap tag:dark cat:kick type:loop ext:wav user:bob -vocal "dark pad"`.
+- Recherche indexée : nom, pack, tag, tonalité (et tonalités compatibles), BPM (avec ½ / ×2), type, catégorie, format, durée. Syntaxe : `key:Am bpm:120-130 pack:trap tag:dark cat:kick type:loop ext:wav user:bob -vocal "dark pad"`.
+- Dans **Admin › Packs**, sélectionner les packs puis **Reclasser les samples depuis noms et dossiers** pour recalculer leur type, catégorie, tags et genre sans effacer les corrections manuelles.
 - Favoris, collections (privées ou partagées), recherches enregistrées, export ZIP.
 - Import de fichiers, dossiers ou ZIP par glisser-déposer ; packs privés ou partagés.
 - Pré-écoute calée sur le tempo du projet.
@@ -161,6 +162,8 @@ La liste complète des extensions est dans `server/src/formats.rs`. Recherche pa
 ## Données
 
 Les packs importés sont dans le dossier principal ; ceux gardés par une version précédente dans les données y sont déplacés au démarrage. La base est dans le volume Docker `legabrowser-data`, ou dans l'ancien volume repris (`LS_VOLUME` dans `.env`) ; `.\data` sans Docker. `docker compose down -v` les efface.
+
+Si le journal affiche `No such file or directory` pendant l'analyse d'un pack importé, vérifier que son dossier est encore accessible sous le montage `/library`. Les fichiers absents restent dans l'index sans être analysés en boucle ; après avoir rétabli le dossier ou le montage, relancer l'analyse dans **Réglages**.
 
 ## Tests
 

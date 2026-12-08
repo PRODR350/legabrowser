@@ -265,7 +265,9 @@ pub fn decode_safe(path: &Path) -> Result<Decoded> {
 
 /// Copie WAV lisible partout, gardée dans `dir` et fabriquée au besoin ; l'original n'est pas touché.
 pub fn playable_copy(dir: &Path, id: i64, size: i64, src: &Path) -> Result<PathBuf> {
-    let copy = dir.join(format!("{id}-{size}.wav"));
+    // Deux versions de même taille doivent recevoir deux écoutes différentes.
+    let modified = src.metadata()?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let copy = dir.join(format!("{id}-{size}-{modified}.wav"));
     if copy.is_file() {
         return Ok(copy);
     }
@@ -572,6 +574,40 @@ pub fn detect_note(mono: &[f32], sr: u32) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_copy_changes_when_source_changes_at_same_size() {
+        use std::fs::{FileTimes, OpenOptions};
+        use std::time::SystemTime;
+
+        let unique = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("legabrowser-preview-{}-{unique}", std::process::id()));
+        let copies = dir.join("copies");
+        std::fs::create_dir_all(&copies).unwrap();
+        let source = dir.join("source.wav");
+        let write = |sample| {
+            let spec = hound::WavSpec {
+                channels: 1, sample_rate: 8_000, bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut wav = hound::WavWriter::create(&source, spec).unwrap();
+            for _ in 0..800 { wav.write_sample::<i16>(sample).unwrap(); }
+            wav.finalize().unwrap();
+        };
+        write(1_000);
+        let size = source.metadata().unwrap().len() as i64;
+        let first = playable_copy(&copies, 7, size, &source).unwrap();
+        let first_bytes = std::fs::read(&first).unwrap();
+        write(-1_000);
+        OpenOptions::new().write(true).open(&source).unwrap().set_times(
+            FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(30)),
+        ).unwrap();
+        assert_eq!(source.metadata().unwrap().len() as i64, size);
+        let second = playable_copy(&copies, 7, size, &source).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first_bytes, std::fs::read(&second).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn click_track_tempo() {

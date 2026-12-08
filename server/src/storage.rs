@@ -151,6 +151,9 @@ pub fn startup(app: &App) {
     let library = app.library_dir();
     let waiting = library.join(WAITING);
     let _ = std::fs::remove_dir_all(&waiting);
+    if let Err(e) = recover_tidy_dirs(app, &library) {
+        eprintln!("rangement: récupération des dossiers temporaires impossible : {e}");
+    }
     let packs: Vec<(i64, String)> = {
         let c = app.db.lock().unwrap();
         c.prepare("SELECT id,name FROM packs WHERE source='up' AND dir='' ORDER BY id")
@@ -167,6 +170,46 @@ pub fn startup(app: &App) {
             eprintln!("rangement: « {name} » reste dans les données du serveur : {e}");
         }
     }
+}
+
+/// Une ancienne opération de rangement pouvait renommer un pack importé en `.tri-ID` sans
+/// actualiser son chemin. On ne récupère le dossier temporaire que si aucun sample indexé
+/// ne se trouve dans l'ancien dossier : un pack réparti entre les deux exige un rangement manuel.
+fn recover_tidy_dirs(app: &App, library: &Path) -> rusqlite::Result<()> {
+    let c = app.db.lock().unwrap();
+    let packs: Vec<(i64, String)> = c
+        .prepare("SELECT id,dir FROM packs WHERE source='up' AND dir<>''")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut samples = c.prepare("SELECT rel_path FROM samples WHERE pack_id=?1 AND root='up'")?;
+    for (id, stored) in packs {
+        let current = PathBuf::from(&stored);
+        if current.parent() != Some(library) {
+            continue;
+        }
+        let aside = library.join(format!(".tri-{id}"));
+        if !aside.is_dir() {
+            continue;
+        }
+        let rels: Vec<String> = samples.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let (mut in_current, mut in_aside) = (false, false);
+        for inside in rels.iter().filter_map(|rel| rel.split_once('/').map(|(_, inside)| inside)) {
+            in_current |= current.join(inside).is_file();
+            in_aside |= aside.join(inside).is_file();
+        }
+        if in_current && in_aside {
+            eprintln!(
+                "rangement: pack importé {id} réparti entre {} et {} ; récupération automatique ignorée",
+                current.display(), aside.display(),
+            );
+        } else if in_aside && !in_current {
+            c.execute(
+                "UPDATE packs SET dir=?2 WHERE id=?1 AND dir=?3",
+                params![id, aside.to_string_lossy(), stored],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 // L'original n'est effacé qu'une fois la copie complète et notée dans la base.
@@ -198,5 +241,84 @@ mod tests {
         assert_eq!(up("/DATA", "").0, None);
         // Les fichiers à la racine forment un pack sans dossier.
         assert_eq!(place(lib, data, "/DATA/Samples", "lib", "Divers", "", 1), (Some(String::new()), "/DATA/Samples".into()));
+    }
+
+    #[test]
+    fn startup_recovers_an_import_left_in_a_tidy_directory() {
+        let base = std::env::temp_dir().join(format!("legabrowser-tidy-{}", crate::auth::random_token()));
+        let library = base.join("library");
+        let data = base.join("data");
+        let old = library.join("Kit");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let cfg = crate::Config {
+            library_dir: library.clone(), data_dir: data.clone(), allow_registration: true,
+            secure_cookie: false, max_upload: 1 << 20, ignore_ip_rules: false,
+        };
+        let app = crate::App::new(cfg, crate::db::open(&data.join("legasplice.db")).unwrap());
+        let id = {
+            let c = app.db.lock().unwrap();
+            c.execute(
+                "INSERT INTO packs(source,name,created_at,dir) VALUES('up','Kit',0,?1)",
+                [old.to_string_lossy().as_ref()],
+            ).unwrap();
+            c.last_insert_rowid()
+        };
+        let aside = library.join(format!(".tri-{id}"));
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::write(aside.join("kick.wav"), b"audio").unwrap();
+        std::fs::write(old.join("raised.wav"), b"other pack").unwrap();
+        crate::scan::upsert(
+            &app.db.lock().unwrap(), id, "up",
+            &crate::scan::Found { rel: format!("{id}/kick.wav"), size: 5, mtime: 0 },
+        ).unwrap();
+
+        super::startup(&app);
+        assert_eq!(super::pack_dir(&app, id), aside);
+        assert!(super::file_path(&app, "up", &format!("{id}/kick.wav")).is_file());
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn startup_does_not_rebind_an_import_split_between_directories() {
+        let base = std::env::temp_dir().join(format!("legabrowser-tidy-{}", crate::auth::random_token()));
+        let library = base.join("library");
+        let data = base.join("data");
+        let old = library.join("Kit");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let cfg = crate::Config {
+            library_dir: library.clone(), data_dir: data.clone(), allow_registration: true,
+            secure_cookie: false, max_upload: 1 << 20, ignore_ip_rules: false,
+        };
+        let app = crate::App::new(cfg, crate::db::open(&data.join("legasplice.db")).unwrap());
+        let id = {
+            let c = app.db.lock().unwrap();
+            c.execute(
+                "INSERT INTO packs(source,name,created_at,dir) VALUES('up','Kit',0,?1)",
+                [old.to_string_lossy().as_ref()],
+            ).unwrap();
+            c.last_insert_rowid()
+        };
+        let aside = library.join(format!(".tri-{id}"));
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::write(old.join("new.wav"), b"new").unwrap();
+        std::fs::write(aside.join("old.wav"), b"old").unwrap();
+        for rel in [format!("{id}/new.wav"), format!("{id}/old.wav")] {
+            crate::scan::upsert(
+                &app.db.lock().unwrap(), id, "up",
+                &crate::scan::Found { rel, size: 3, mtime: 0 },
+            ).unwrap();
+        }
+
+        super::startup(&app);
+        assert_eq!(super::pack_dir(&app, id), old);
+        assert!(super::file_path(&app, "up", &format!("{id}/new.wav")).is_file());
+        assert!(aside.join("old.wav").is_file());
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

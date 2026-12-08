@@ -4,9 +4,31 @@ use std::path::Path;
 
 /// Pas de SVG : il pourrait porter du script.
 const EXT: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+pub const UPLOAD_LIMIT: usize = 10 * 1024 * 1024;
+pub const PERSONAL_PREFIX: &str = "legasplice-cover-";
 
 pub fn is_image(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXT.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// Extension choisie d'après les octets, jamais d'après le nom transmis par le navigateur.
+pub fn uploaded_extension(data: &[u8]) -> Option<&'static str> {
+    if data.len() < 64 || data.len() > UPLOAD_LIMIT {
+        return None;
+    }
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(12..16) == Some(b"IHDR".as_slice()) {
+        Some("png")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()) {
+        Some("webp")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if data.starts_with(b"BM") {
+        Some("bmp")
+    } else {
+        None
+    }
 }
 
 fn plain(s: &str) -> String {
@@ -15,6 +37,9 @@ fn plain(s: &str) -> String {
 
 /// None : trop petite (icône) ou trop lourde pour servir de couverture.
 fn score(rel: &str, size: u64) -> Option<i64> {
+    if !rel.contains('/') && rel.to_ascii_lowercase().starts_with(PERSONAL_PREFIX) && size >= 64 && size <= UPLOAD_LIMIT as u64 {
+        return Some(10_000);
+    }
     if !(4 * 1024..=20 * 1024 * 1024).contains(&size) {
         return None;
     }
@@ -82,5 +107,11 @@ mod tests {
         assert_eq!(best([("Cover.png", size), ("img/photo.jpg", size)]), Some("Cover.png"));
         assert_eq!(best([("ReadMe.jpg", size), ("icon.png", 900)]), None);
         assert!(is_image(Path::new("A.JPG")) && !is_image(Path::new("a.svg")));
+        assert_eq!(best([("Cover.png", size), ("legasplice-cover-abcd.webp", 1024)]), Some("legasplice-cover-abcd.webp"));
+        assert_eq!(uploaded_extension(&[b'X'; 100]), None);
+        let mut png = vec![0; 100];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        assert_eq!(uploaded_extension(&png), Some("png"));
     }
 }

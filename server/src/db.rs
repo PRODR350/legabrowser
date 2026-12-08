@@ -141,6 +141,12 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS samples_by_added ON samples(added_at, pack_id);
          CREATE INDEX IF NOT EXISTS samples_by_category ON samples(category, name COLLATE NOCASE, pack_id);
          CREATE INDEX IF NOT EXISTS samples_by_ext ON samples(ext, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_kind ON samples(kind, name COLLATE NOCASE, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_folder ON samples(root, folder, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_by_duration ON samples(duration, pack_id);
+         CREATE INDEX IF NOT EXISTS samples_duplicate_candidates
+           ON samples(size, name COLLATE NOCASE, ext, duration)
+           WHERE family='audio' AND peaks IS NOT NULL;
          CREATE INDEX IF NOT EXISTS samples_by_pack_genre ON samples(pack_id, genre);
          CREATE INDEX IF NOT EXISTS samples_by_pack_total ON samples(pack_id, family, size);",
     )?;
@@ -163,7 +169,48 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
         )?;
         c.pragma_update(None, "user_version", 3)?;
     }
+    if version < 4 {
+        install_search_index(c)?;
+        c.pragma_update(None, "user_version", 4)?;
+    }
     Ok(())
+}
+
+/// Index des fragments de noms, chemins et métadonnées utilisés par la recherche libre.
+/// Les triggers gardent également les noms de pack et d'utilisateur à jour sans nouveau scan.
+fn install_search_index(c: &Connection) -> rusqlite::Result<()> {
+    const SOURCE: &str = "FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN users u ON u.id=p.owner_id";
+    const BODY: &str = "s.rel_path||char(10)||s.name||char(10)||s.tags||char(10)||s.category||char(10)||
+        s.plugins||char(10)||s.genre||char(10)||p.name||char(10)||p.genre||char(10)||IFNULL(u.username,'')";
+    let tx = c.unchecked_transaction()?;
+    tx.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS sample_fts USING fts5(body, tokenize='trigram', detail='none');
+         CREATE TRIGGER IF NOT EXISTS sample_fts_insert AFTER INSERT ON samples BEGIN
+           INSERT INTO sample_fts(rowid,body) SELECT s.id,{BODY} {SOURCE} WHERE s.id=new.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sample_fts_update
+           AFTER UPDATE OF pack_id,rel_path,name,tags,category,plugins,genre ON samples BEGIN
+           DELETE FROM sample_fts WHERE rowid=old.id;
+           INSERT INTO sample_fts(rowid,body) SELECT s.id,{BODY} {SOURCE} WHERE s.id=new.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sample_fts_delete AFTER DELETE ON samples BEGIN
+           DELETE FROM sample_fts WHERE rowid=old.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sample_fts_pack
+           AFTER UPDATE OF name,genre,owner_id ON packs BEGIN
+           DELETE FROM sample_fts WHERE rowid IN (SELECT id FROM samples WHERE pack_id=new.id);
+           INSERT INTO sample_fts(rowid,body) SELECT s.id,{BODY} {SOURCE} WHERE s.pack_id=new.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sample_fts_user AFTER UPDATE OF username ON users BEGIN
+           DELETE FROM sample_fts WHERE rowid IN (
+             SELECT s.id FROM samples s JOIN packs p ON p.id=s.pack_id WHERE p.owner_id=new.id);
+           INSERT INTO sample_fts(rowid,body) SELECT s.id,{BODY} {SOURCE} WHERE p.owner_id=new.id;
+         END;"
+    ))?;
+    // Reprend aussi une migration interrompue ; la transaction rend l'index complet ou absent.
+    tx.execute("DELETE FROM sample_fts", [])?;
+    tx.execute(&format!("INSERT INTO sample_fts(rowid,body) SELECT s.id,{BODY} {SOURCE}"), [])?;
+    tx.commit()
 }
 
 /// Reclasse les fichiers déjà indexés d'après leurs noms ; les corrections à la main restent.

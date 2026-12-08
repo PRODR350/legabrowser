@@ -1171,7 +1171,7 @@ pub async fn cover(State(app): State<Shared>, user: User, Path(id): Path<i64>, r
     let folder = if source == "lib" { app.library_dir().join(name) } else { storage::pack_dir(&app, id) };
     let mut r = serve(folder.join(cover), req).await?;
     r.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=600"));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     Ok(r)
 }
 

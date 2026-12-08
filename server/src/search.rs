@@ -58,6 +58,7 @@ pub struct Sample {
     pub folder: String,
     pub ext: String,
     pub size: i64,
+    pub mtime: i64,
     pub duration: Option<f64>,
     pub sample_rate: Option<i64>,
     pub channels: Option<i64>,
@@ -91,7 +92,7 @@ const FROM: &str = "FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN user
 const COLUMNS: &str = "s.id,s.name,s.filename,p.id,p.name,u.username,s.root,s.rel_path,s.folder,s.ext,
     s.size,s.duration,s.sample_rate,s.channels,s.bit_depth,s.bpm,s.bpm_src,s.key_note,s.key_mode,
     s.key_src,s.kind,s.category,s.tags,s.peaks,s.status,s.downloads,p.owner_id,s.family,s.plugins,s.info,p.cover<>'',
-    CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END";
+    CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END,s.mtime";
 
 /// Genres d'un fichier séparés par de simples virgules ; plusieurs si on les a saisis ainsi.
 const GENRE: &str = "REPLACE(CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END,', ',',')";
@@ -162,6 +163,15 @@ fn bpm_clause(sql: &mut Sql, min: f64, max: f64, double: bool) {
     sql.add(parts, values);
 }
 
+/// Trois caractères ASCII présents dans un terme suffisent à réduire les candidats via FTS5.
+/// Le LIKE d'origine vérifie ensuite le terme entier et conserve exactement ses résultats.
+fn indexed_fragment(term: &str) -> Option<String> {
+    term.as_bytes()
+        .windows(3)
+        .find(|window| window.iter().all(u8::is_ascii_alphanumeric))
+        .map(|window| String::from_utf8_lossy(window).into_owned())
+}
+
 /// Mots libres, "expression exacte", -exclusion, et préfixes key: bpm: pack: tag: genre: cat: type: ext: vst:
 fn free_text(sql: &mut Sql, q: &str) {
     let mut words = Vec::new();
@@ -182,6 +192,17 @@ fn free_text(sql: &mut Sql, q: &str) {
         };
         let mut part = Sql::default();
         let field = word.split_once(':').filter(|(_, v)| !v.is_empty());
+        let indexed_term = if negate {
+            None
+        } else {
+            match field {
+                Some((name, value)) if ["pack", "name", "tag", "genre", "vst", "user"]
+                    .contains(&name.to_ascii_lowercase().as_str()) => Some(value),
+                Some((name, _)) if ["key", "bpm", "cat", "type", "ext"]
+                    .contains(&name.to_ascii_lowercase().as_str()) => None,
+                _ => Some(word),
+            }
+        };
         match field.map(|(f, v)| (f.to_ascii_lowercase(), v)) {
             Some((f, v)) if f == "key" => match meta::parse_user_key(v) {
                 Some(k) => key_clause(&mut part, &[k]),
@@ -207,6 +228,12 @@ fn free_text(sql: &mut Sql, q: &str) {
                 let pattern = format!("%{}%", like(word));
                 part.add(ANY, std::iter::repeat_n(text(pattern), 8));
             }
+        }
+        if let Some(fragment) = indexed_term.and_then(indexed_fragment) {
+            part.add(
+                "s.id IN (SELECT rowid FROM sample_fts WHERE sample_fts MATCH ?)",
+                [text(format!("\"{fragment}\""))],
+            );
         }
         let clause = part.where_sql();
         let clause = if negate { format!("NOT IFNULL(({clause}),0)") } else { clause };
@@ -323,6 +350,7 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         folder: r.get(8)?,
         ext: r.get(9)?,
         size: r.get(10)?,
+        mtime: r.get(32)?,
         duration: r.get(11)?,
         sample_rate: r.get(12)?,
         channels: r.get(13)?,
@@ -341,7 +369,7 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         cover: r.get(30)?,
         genre: r.get(31)?,
         copies: 1,
-        favorite: r.get(32)?,
+        favorite: r.get(33)?,
         editable: user.may_edit(owner_id),
         family: r.get(27)?,
         plugins: list(&r.get::<_, String>(28)?),
@@ -377,14 +405,33 @@ const SHOWN: &str = "NOT (s.missing OR s.ext='wav' AND s.status=2)";
 /// Un même son rangé plusieurs fois (nom, taille, durée et forme d'onde identiques) ne donne qu'une
 /// ligne : le favori d'abord, puis l'exemplaire dont la tonalité est connue. Rend les exemplaires à
 /// cacher et, pour ceux qui restent, leur nombre.
-fn twins(c: &Connection, user: &User, sql: &Sql) -> rusqlite::Result<(Vec<i64>, HashMap<i64, i64>)> {
+fn twins(c: &Connection, user: &User, sql: &Sql, selective: bool) -> rusqlite::Result<(Vec<i64>, HashMap<i64, i64>)> {
     const SAME: &str = "PARTITION BY s.size, s.name COLLATE NOCASE, s.ext, s.duration, s.peaks";
+    // Pour une recherche libre indexée, ne sonder que ses candidats ; sans terme précis,
+    // grouper une fois les noms/taille/durée identiques évite de trier toutes les formes d'onde.
+    let (prefix, join, condition) = if selective {
+        ("", "", "AND EXISTS (
+            SELECT 1 FROM samples t INDEXED BY samples_duplicate_candidates
+            WHERE t.id<>s.id AND t.family='audio' AND t.peaks IS NOT NULL
+              AND t.size=s.size AND t.name=s.name COLLATE NOCASE
+              AND t.ext=s.ext AND t.duration IS s.duration)")
+    } else {
+        ("WITH possible AS MATERIALIZED (
+            SELECT size,name,ext,duration FROM samples INDEXED BY samples_duplicate_candidates
+            WHERE family='audio' AND peaks IS NOT NULL
+            GROUP BY size,name COLLATE NOCASE,ext,duration HAVING COUNT(*)>1
+         )",
+         "JOIN possible d ON d.size=s.size AND d.name=s.name COLLATE NOCASE
+             AND d.ext=s.ext AND d.duration IS s.duration",
+         "")
+    };
     let query = format!(
-        "SELECT id,n,copies FROM (SELECT s.id AS id,
+        "{prefix} SELECT id,n,copies FROM (SELECT s.id AS id,
             ROW_NUMBER() OVER ({SAME} ORDER BY
                 EXISTS(SELECT 1 FROM favorites f WHERE f.sample_id=s.id AND f.user_id={}) DESC, s.key_note IS NULL, s.id) AS n,
             COUNT(*) OVER ({SAME}) AS copies
-         {FROM} WHERE {} AND s.family='audio' AND s.peaks IS NOT NULL) WHERE copies>1",
+         {FROM} {join} WHERE {} AND s.family='audio' AND s.peaks IS NOT NULL {condition})
+         WHERE copies>1",
         user.id,
         sql.where_sql()
     );
@@ -410,8 +457,10 @@ pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filte
     let c = app.db.lock().unwrap();
     // Un pack, un dossier ou une collection montrent tout ce qu'ils contiennent.
     let mut copies = HashMap::new();
-    if f.pack.is_empty() && f.collection.is_empty() && f.folder.is_none() && f.ids.is_empty() {
-        let (hidden, kept) = twins(&c, &user, &sql)?;
+    if f.pack.is_empty() && f.collection.is_empty() && f.folder.is_none() && f.ids.is_empty()
+        && (f.family.is_empty() || f.family == "audio") {
+        let selective = sql.clauses.iter().any(|clause| clause.contains("sample_fts MATCH"));
+        let (hidden, kept) = twins(&c, &user, &sql, selective)?;
         if !hidden.is_empty() {
             sql.add("s.id NOT IN (SELECT value FROM json_each(?))", [text(serde_json::json!(hidden).to_string())]);
         }
@@ -547,4 +596,70 @@ pub async fn folders(State(app): State<Shared>, user: User, Query(q): Query<Fold
         })
         .collect();
     Ok(Json(serde_json::json!(list)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build, fetch, twins, Filter, Sql};
+    use crate::{auth::User, db};
+    use std::path::Path;
+
+    #[test]
+    fn indexed_search_tracks_sample_pack_and_owner_edits() {
+        let c = db::open(Path::new(":memory:")).unwrap();
+        c.execute_batch(
+            "INSERT INTO users(id,username,pass_hash,created_at) VALUES(1,'Producer','x',0);
+             INSERT INTO packs(id,source,name,owner_id,created_at) VALUES(1,'lib','Noir Pack',1,0);
+             INSERT INTO samples(id,pack_id,root,rel_path,folder,filename,name,ext,size,mtime,added_at)
+               VALUES(1,1,'lib','Noir/Kick.wav','Noir','Kick.wav','Kick','wav',100,0,0),
+                     (2,1,'lib','Noir/Bass.wav','Noir','Bass.wav','Bass','wav',200,0,0);",
+        ).unwrap();
+        let user = User { id: 1, is_admin: true, ..User::default() };
+        let find = |q: &str| {
+            let f = Filter { q: q.to_string(), ..Filter::default() };
+            fetch(&c, &user, build(&user, &f), "s.id", 20, 0).unwrap()
+                .into_iter().map(|sample| sample.id).collect::<Vec<_>>()
+        };
+
+        assert_eq!(find("kick"), vec![1]);
+        assert_eq!(find("ki"), vec![1]);
+        assert_eq!(find("pack:noir"), vec![1, 2]);
+        c.execute("UPDATE samples SET tags=',analog,' WHERE id=2", []).unwrap();
+        assert_eq!(find("tag:analog"), vec![2]);
+        c.execute("UPDATE packs SET name='Neon Pack',genre='House' WHERE id=1", []).unwrap();
+        assert_eq!(find("pack:neon"), vec![1, 2]);
+        assert_eq!(find("genre:house"), vec![1, 2]);
+        c.execute("UPDATE users SET username='Beatmaker' WHERE id=1", []).unwrap();
+        assert_eq!(find("user:beatmaker"), vec![1, 2]);
+        assert_eq!(find("bass -kick"), vec![2]);
+        c.execute("DELETE FROM samples WHERE id=1", []).unwrap();
+        assert!(find("kick").is_empty());
+    }
+
+    #[test]
+    fn duplicate_candidates_keep_the_favorite_and_check_waveforms() {
+        let c = db::open(Path::new(":memory:")).unwrap();
+        c.execute_batch(
+            "INSERT INTO users(id,username,pass_hash,created_at) VALUES(1,'Producer','x',0);
+             INSERT INTO packs(id,source,name,created_at) VALUES(1,'lib','Noir',0);
+             INSERT INTO samples(id,pack_id,root,rel_path,folder,filename,name,ext,size,mtime,added_at,duration,peaks)
+               VALUES(1,1,'lib','Noir/one.wav','Noir','one.wav','Kick','wav',100,0,0,1.0,X'0102'),
+                     (2,1,'lib','Noir/two.wav','Noir','two.wav','kick','wav',100,0,0,1.0,X'0102'),
+                     (3,1,'lib','Noir/three.wav','Noir','three.wav','Kick','wav',100,0,0,1.0,X'0304'),
+                     (4,1,'lib','Noir/four.wav','Noir','four.wav','Snare','wav',120,0,0,1.0,X'0102');
+             INSERT INTO favorites(user_id,sample_id) VALUES(1,2);",
+        ).unwrap();
+        let user = User { id: 1, is_admin: true, ..User::default() };
+        for selective in [false, true] {
+            let sql = if selective {
+                build(&user, &Filter { q: "name:kick".into(), ..Filter::default() })
+            } else {
+                Sql::visible(&user)
+            };
+            let (hidden, kept) = twins(&c, &user, &sql, selective).unwrap();
+            assert_eq!(hidden, vec![1]);
+            assert_eq!(kept.get(&2), Some(&2));
+            assert_eq!(kept.len(), 1);
+        }
+    }
 }

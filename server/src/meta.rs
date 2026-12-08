@@ -136,12 +136,21 @@ pub fn named_genre(name: &str) -> Option<&'static str> {
     genre_in(name, true)
 }
 
-/// Genre d'un fichier : ses noms, sinon le genre donné au pack.
-pub fn sample_genre(pack: &str, typed: &str, inner: &str) -> &'static str {
-    match genre(pack, inner) {
-        "" => named_genre(typed).unwrap_or(""),
-        found => found,
-    }
+/// Le dossier source prime, puis le nom du fichier, le genre saisi et le nom du pack.
+/// Une saisie libre reste utilisable même si elle ne figure pas dans notre liste de genres.
+pub fn sample_genre(pack: &str, typed: &str, inner: &str) -> String {
+    inner
+        .rsplit('/')
+        .skip(1)
+        .find_map(|folder| genre_in(folder, false))
+        .or_else(|| inner.rsplit('/').next().and_then(|file| genre_in(file, false)))
+        .map(str::to_string)
+        .or_else(|| typed.split(',').map(str::trim).find(|s| !s.is_empty()).map(str::to_string))
+        .or_else(|| {
+            let detected = self::genre(pack, inner);
+            (!detected.is_empty()).then(|| detected.to_string())
+        })
+        .unwrap_or_default()
 }
 
 /// Mots qui, avec un genre, ne nomment toujours pas un pack précis.
@@ -441,6 +450,12 @@ pub fn parse(rel_path: &str) -> NameMeta {
             tags.push(t);
         }
     }
+    // Des mots-clés stables rendent aussi les samples trouvables quand le nom du dossier est vague.
+    for tag in [category, kind.unwrap_or("")] {
+        if !tag.is_empty() && tag != "autre" && !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_string());
+        }
+    }
     NameMeta { bpm, key, kind, category, tags }
 }
 
@@ -484,6 +499,7 @@ mod tests {
         assert_eq!(m.key, Some((9, true)));
         assert_eq!(m.kind, Some("loop"));
         assert_eq!(m.category, "bass");
+        assert!(m.tags.contains(&"bass".to_string()) && m.tags.contains(&"loop".to_string()));
         assert_eq!(parse("a/Synth F# minor 140bpm.wav").key, Some((6, true)));
         assert_eq!(parse("a/Pad Bbmaj.wav").key, Some((10, false)));
         let k = parse("Drums/Kicks/Kick 01.wav");
@@ -545,6 +561,10 @@ mod tests {
         assert_eq!(genre("Kit", "Ambient/a.wav"), "");
         assert_eq!(genre("Dark Ambient", "a.wav"), "Ambient");
         assert_eq!(genre("Warehouse", "Trapdoor/house.wav"), "");
+        assert_eq!(sample_genre("Techno Tools", "House", "Kicks/Kick.wav"), "House");
+        assert_eq!(sample_genre("Techno Tools", "House", "Drum & Bass/Kick.wav"), "Drum & Bass");
+        assert_eq!(sample_genre("Kit", "", "Drums/Trap Kick.wav"), "Trap");
+        assert_eq!(sample_genre("Kit", "Future Garage", "Drums/Kick.wav"), "Future Garage");
     }
 
     #[test]

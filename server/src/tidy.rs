@@ -79,6 +79,50 @@ pub struct Chosen {
     ids: Vec<i64>,
 }
 
+/// Un dossier temporaire ne peut remplacer la compilation que si aucun fichier ne restera
+/// à côté des sous-packs remontés. Sinon le dossier d'origine doit rester à sa place.
+fn can_set_aside(app: &App, pack: &Compilation) -> Res<bool> {
+    if !pack.uploaded {
+        return Ok(false);
+    }
+    let covered = |inside: &str| pack.subs.iter().any(|sub| {
+        inside.strip_prefix(&sub.path).is_some_and(|tail| tail.starts_with('/'))
+    });
+    let indexed: Vec<String> = app.db.lock().unwrap()
+        .prepare("SELECT rel_path FROM samples WHERE pack_id=?1")?
+        .query_map([pack.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if indexed.iter().any(|rel| !covered(rel.split_once('/').map_or(rel.as_str(), |p| p.1))) {
+        return Ok(false);
+    }
+    for entry in walkdir::WalkDir::new(&pack.folder) {
+        let Ok(entry) = entry else { return Ok(false) };
+        if entry.file_type().is_file() {
+            let Ok(rel) = entry.path().strip_prefix(&pack.folder) else { return Ok(false) };
+            if !covered(&rel.to_string_lossy().replace('\\', "/")) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn set_aside(app: &App, pack: &mut Compilation) -> Res<()> {
+    let aside = pack.folder.with_file_name(format!(".tri-{}", pack.id));
+    std::fs::rename(&pack.folder, &aside)?;
+    // Le dossier peut encore contenir des samples si l'opération est interrompue : le chemin
+    // enregistré doit suivre le renommage avant tout déplacement de fichier.
+    if let Err(e) = app.db.lock().unwrap().execute(
+        "UPDATE packs SET dir=?2 WHERE id=?1",
+        params![pack.id, aside.to_string_lossy()],
+    ) {
+        let _ = std::fs::rename(&aside, &pack.folder);
+        return Err(e.into());
+    }
+    pack.folder = aside;
+    Ok(())
+}
+
 pub async fn apply(State(app): State<Shared>, Admin(me): Admin, origin: Origin, Json(chosen): Json<Chosen>) -> Res<Json<Value>> {
     let work = app.clone();
     let (moved, names) = tokio::task::spawn_blocking(move || -> Res<(usize, Vec<String>)> {
@@ -87,10 +131,8 @@ pub async fn apply(State(app): State<Shared>, Admin(me): Admin, origin: Origin, 
         for mut pack in compilations(&work)?.into_iter().filter(|p| chosen.ids.contains(&p.id)) {
             // Un pack du même nom que le dossier qui l'enveloppe doit pouvoir prendre sa place.
             let own = pack.folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            if pack.subs.iter().any(|s| s.name().to_lowercase() == own) {
-                let aside = pack.folder.with_file_name(format!(".tri-{}", pack.id));
-                std::fs::rename(&pack.folder, &aside)?;
-                pack.folder = aside;
+            if pack.subs.iter().any(|s| s.name().to_lowercase() == own) && can_set_aside(&work, &pack)? {
+                set_aside(&work, &mut pack)?;
             }
             for sub in &pack.subs {
                 raise(&work, &pack, sub)?;
@@ -612,4 +654,54 @@ fn raise(app: &Shared, pack: &Compilation, root_of: &Root) -> Res<()> {
     tx.commit()?;
     prune(&source);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_import_with_remaining_files_keeps_its_directory() {
+        let base = std::env::temp_dir().join(format!("legabrowser-tidy-{}", crate::auth::random_token()));
+        let library = base.join("library");
+        let data = base.join("data");
+        let folder = library.join("Kit");
+        std::fs::create_dir_all(folder.join("Kit/Drums")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(folder.join("Kit/Drums/kick.wav"), b"audio").unwrap();
+        std::fs::write(folder.join("left.wav"), b"other").unwrap();
+        let cfg = crate::Config {
+            library_dir: library, data_dir: data.clone(), allow_registration: true,
+            secure_cookie: false, max_upload: 1 << 20, ignore_ip_rules: false,
+        };
+        let app = App::new(cfg, crate::db::open(&data.join("legasplice.db")).unwrap());
+        let id = {
+            let c = app.db.lock().unwrap();
+            c.execute(
+                "INSERT INTO packs(source,name,created_at,dir) VALUES('up','Kit',0,?1)",
+                [folder.to_string_lossy().as_ref()],
+            ).unwrap();
+            let id = c.last_insert_rowid();
+            for rel in [format!("{id}/Kit/Drums/kick.wav"), format!("{id}/left.wav")] {
+                scan::upsert(&c, id, "up", &Found { rel, size: 5, mtime: 0 }).unwrap();
+            }
+            id
+        };
+        let mut pack = Compilation {
+            id, name: "Kit".into(), folder: folder.clone(), uploaded: true,
+            owner: None, visibility: "shared".into(), vendor: String::new(),
+            genre: String::new(),
+            subs: vec![Root { path: "Kit".into(), sure: true, genre: None }],
+        };
+        assert!(!can_set_aside(&app, &pack).unwrap_or_else(|e| panic!("{}", e.1)));
+        std::fs::remove_file(folder.join("left.wav")).unwrap();
+        app.db.lock().unwrap().execute("DELETE FROM samples WHERE rel_path=?1", [format!("{id}/left.wav")]).unwrap();
+        assert!(can_set_aside(&app, &pack).unwrap_or_else(|e| panic!("{}", e.1)));
+        set_aside(&app, &mut pack).unwrap_or_else(|e| panic!("{}", e.1));
+        assert_eq!(storage::pack_dir(&app, id), pack.folder);
+        assert!(storage::file_path(&app, "up", &format!("{id}/Kit/Drums/kick.wav")).is_file());
+
+        drop(app);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
