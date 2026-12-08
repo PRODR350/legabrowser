@@ -5,28 +5,6 @@ use anyhow::{ensure, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SAMPLES: &str = "Samples";
-pub const PRESETS: &str = "Presets & banques";
-pub const MIDI: &str = "MIDI & partitions";
-pub const PROJECTS: &str = "Projets";
-pub const ARCHIVES: &str = "Archives";
-pub const FAVORITES: &str = "Favoris";
-pub const COLLECTIONS: &str = "Collections";
-pub const OUTBOX: &str = "À envoyer";
-
-/// Racines de l'onglet, de haut en bas : nom, info-bulle, icône et couleur FL.
-const ROOTS: [(&str, &str, u32, u32); 8] = [
-    (SAMPLES, "Samples partagés, rangés par catégorie puis par pack", 33, 6),
-    (PRESETS, "Presets et banques, rangés par VST puis par pack", 20, 3),
-    (MIDI, "MIDI et partitions", 31, 3),
-    (PROJECTS, "Projets partagés (FLP, ALS...)", 29, 3),
-    (ARCHIVES, "Archives ZIP, RAR, 7z", 1, 3),
-    (FAVORITES, "Tes favoris LegaBrowser", 52, 6),
-    (COLLECTIONS, "Tes collections et celles partagées", 23, 6),
-    (OUTBOX, "Enregistre ou exporte ici : le fichier est envoyé tout seul sur LegaBrowser", 55, 6),
-];
-/// Icônes de la version précédente : seuls les .nfo restés tels quels sont mis à jour.
-const OLD_ICONS: [u32; 8] = [24, 22, 31, 29, 24, 24, 24, 29];
 /// Icône d'usine de FL la plus proche du logo Lega ; FL n'accepte pas d'image pour un onglet.
 const TAB_ICON: &str = "TabIcon=-512";
 const OLD_TAB_ICON: &str = "TabIcon=-713";
@@ -75,10 +53,11 @@ pub fn installed() -> bool {
 
 fn roots(config: &Config) -> Vec<(String, PathBuf)> {
     let mirror = mirror_dir(config);
-    // FL affiche la liste de bas en haut.
-    let mut list: Vec<_> = ROOTS.iter().rev().map(|r| (r.0.to_string(), mirror.join(r.0))).collect();
+    // FL ne sait ouvrir qu'un chemin de fichiers. Le dossier doit déjà être
+    // accessible depuis Windows, sans miroir local de la bibliothèque.
+    let mut list = Vec::new();
     if let Some(library) = config.library_dir.as_ref().filter(|p| p.is_dir()) {
-        list.push(("Dossier principal".into(), library.clone()));
+        list.push(("Samples du serveur".into(), library.clone()));
     }
     list.extend(extras(&mirror));
     list
@@ -141,22 +120,6 @@ fn next_position(browser: &Path) -> u32 {
         .map_or(7, |n| n + 1)
 }
 
-fn prepare_folders(config: &Config) -> Result<()> {
-    let mirror = mirror_dir(config);
-    for (order, (name, tip, icon, color)) in ROOTS.iter().enumerate() {
-        fs::create_dir_all(mirror.join(name))?;
-        let nfo = mirror.join(format!("{name}.nfo"));
-        let text = |icon: u32, group: usize| {
-            format!("\u{feff}Tip={tip}\r\nColIndex={color}\r\nIconIndex={icon}\r\nHeightOfs=4\r\nSortGroup={group}\r\n")
-        };
-        if !nfo.exists() || fs::read_to_string(&nfo).is_ok_and(|t| t == text(OLD_ICONS[order], order + 1)) {
-            // FL place les plus grands groupes en haut.
-            fs::write(nfo, text(*icon, ROOTS.len() - order))?;
-        }
-    }
-    Ok(())
-}
-
 fn write_tab(config: &Config) -> Result<()> {
     let browser = browser_dir();
     let path = tab_path();
@@ -175,11 +138,12 @@ fn write_tab(config: &Config) -> Result<()> {
 }
 
 pub fn install(config: &Config) -> Result<()> {
+    ensure!(config.library_dir.as_ref().is_some_and(|p| p.is_dir()),
+        "Monte d'abord le disque du serveur ou lie son dossier réseau");
     ensure!(
         browser_dir().parent().is_some_and(Path::is_dir),
         "FL Studio introuvable : lance-le une fois puis réessaie"
     );
-    prepare_folders(config)?;
     write_tab(config).context("onglet FL non écrit")?;
     register_tool().context("menu Tools de FL non modifié")
 }
@@ -187,7 +151,6 @@ pub fn install(config: &Config) -> Result<()> {
 /// Suit les changements de dossiers, seulement si l'onglet est déjà installé.
 pub fn refresh(config: &Config) -> Result<()> {
     if installed() {
-        prepare_folders(config)?;
         write_tab(config)?;
     }
     Ok(())
@@ -272,21 +235,17 @@ mod tests {
     }
 
     #[test]
-    fn old_folder_styles_are_upgraded_and_extra_folders_listed() {
+    fn cloud_roots_only_link_existing_paths() {
         let save = std::env::temp_dir().join(format!("lb-fl-{}", std::process::id()));
-        let config = Config { server_url: "http://x".into(), library_dir: None, save_dir: save.clone() };
+        let library = save.join("share");
+        fs::create_dir_all(&library).unwrap();
+        let config = Config { server_url: "http://x".into(), library_dir: Some(library.clone()), save_dir: save.clone() };
         let mirror = mirror_dir(&config);
         fs::create_dir_all(&mirror).unwrap();
-        let old = format!("\u{feff}Tip={}\r\nColIndex=6\r\nIconIndex=24\r\nHeightOfs=4\r\nSortGroup=1\r\n", ROOTS[0].1);
-        fs::write(mirror.join("Samples.nfo"), old).unwrap();
-        fs::write(mirror.join("Favoris.nfo"), "IconIndex=9").unwrap();
         fs::write(mirror.join(EXTRAS), "\u{feff}Serveur=\\\\hote\\partage\r\n\r\n").unwrap();
-        prepare_folders(&config).unwrap();
-        assert!(fs::read_to_string(mirror.join("Samples.nfo")).unwrap().contains("IconIndex=33\r\nHeightOfs=4\r\nSortGroup=8"));
-        assert_eq!(fs::read_to_string(mirror.join("Favoris.nfo")).unwrap(), "IconIndex=9");
         let list = roots(&config);
-        assert_eq!((list[0].0.as_str(), list[7].0.as_str()), (OUTBOX, SAMPLES));
-        assert_eq!(list[8], ("Serveur".to_string(), PathBuf::from(r"\\hote\partage")));
+        assert_eq!(list, [("Samples du serveur".into(), library), ("Serveur".into(), PathBuf::from(r"\\hote\partage"))]);
+        assert!(!mirror.join("Samples").exists());
         fs::remove_dir_all(save).unwrap();
     }
 }

@@ -13,6 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
 
@@ -97,7 +98,7 @@ pub struct Settings {
     pub maintenance_message: String,
     /// Nouvelle analyse périodique du dossier ; 0 : jamais.
     pub rescan_minutes: u32,
-    /// Durée de conservation des écoutes converties ; 0 : sans limite.
+    /// Durée de conservation des écoutes converties ; 0 : sans limite de durée.
     pub preview_days: u32,
 }
 
@@ -136,7 +137,7 @@ impl Default for Settings {
             maintenance: false,
             maintenance_message: String::new(),
             rescan_minutes: 0,
-            preview_days: 0,
+            preview_days: 1,
         }
     }
 }
@@ -399,6 +400,36 @@ pub async fn guard(State(app): State<Shared>, req: Request, next: Next) -> Respo
     response
 }
 
+const MAX_PREVIEW_BYTES: u64 = 512 << 20;
+
+/// Conserve les copies récentes pour une seconde écoute, avec une limite de taille.
+fn purge_previews(dir: &Path, days: u32, max_bytes: u64) -> std::io::Result<()> {
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(dir)?.filter_map(Result::ok) {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() { continue; }
+        let Ok(modified) = meta.modified() else { continue };
+        let age = modified.elapsed().unwrap_or_default();
+        let expired = days > 0 && age > Duration::from_secs(u64::from(days) * 86_400);
+        let abandoned = entry.path().extension().is_some_and(|ext| ext == "part")
+            && age > Duration::from_secs(15 * 60);
+        if expired || abandoned {
+            if std::fs::remove_file(entry.path()).is_ok() { continue; }
+        }
+        total = total.saturating_add(meta.len());
+        files.push((modified, age, meta.len(), entry.path()));
+    }
+    files.sort_unstable_by_key(|file| file.0);
+    for (_, age, size, path) in files {
+        if total <= max_bytes { break; }
+        // Une conversion ou une réponse en cours peut encore utiliser le fichier.
+        if age < Duration::from_secs(15 * 60) { continue; }
+        if std::fs::remove_file(path).is_ok() { total = total.saturating_sub(size); }
+    }
+    Ok(())
+}
+
 /// Efface les sessions échues, le journal trop ancien et les écoutes converties périmées.
 pub fn purge(app: &Shared) -> Res<()> {
     let (audit_days, preview_days) = {
@@ -411,15 +442,7 @@ pub fn purge(app: &Shared) -> Res<()> {
         c.execute("DELETE FROM audit WHERE at<?1", [now() - i64::from(audit_days) * 86_400])?;
     }
     crate::storage::forget_streams(app);
-    if preview_days > 0 {
-        let max = Duration::from_secs(u64::from(preview_days) * 86_400);
-        for entry in std::fs::read_dir(app.cfg.data_dir.join("preview"))?.filter_map(Result::ok) {
-            let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d > max));
-            if old {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    purge_previews(&app.cfg.data_dir.join("preview"), preview_days, MAX_PREVIEW_BYTES)?;
     Ok(())
 }
 
@@ -442,6 +465,32 @@ pub async fn housekeeping(app: Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_cache_removes_expired_parts_and_oldest_excess() {
+        use std::fs::{FileTimes, OpenOptions};
+        use std::time::SystemTime;
+        let dir = std::env::temp_dir().join(format!("legabrowser-preview-purge-{}", auth::random_token()));
+        std::fs::create_dir(&dir).unwrap();
+        let write = |name: &str, age: Duration| {
+            let path = dir.join(name);
+            std::fs::write(&path, [0u8; 8]).unwrap();
+            OpenOptions::new().write(true).open(&path).unwrap().set_times(
+                FileTimes::new().set_modified(SystemTime::now() - age),
+            ).unwrap();
+            path
+        };
+        let expired = write("expired.wav", Duration::from_secs(2 * 86_400));
+        let part = write("unfinished.part", Duration::from_secs(3600));
+        let old = write("old.wav", Duration::from_secs(3600));
+        let recent = write("recent.wav", Duration::from_secs(60));
+        purge_previews(&dir, 1, 8).unwrap();
+        assert!(!expired.exists());
+        assert!(!part.exists());
+        assert!(!old.exists());
+        assert!(recent.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn address_rules() {

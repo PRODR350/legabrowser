@@ -62,9 +62,6 @@ fn audio_file(app: &Shared, user: &User, id: i64) -> Res<(PathBuf, i64, i64)> {
 pub struct AudioQuery {
     #[serde(default)]
     preview: Option<String>,
-    /// Version du fichier dans l'adresse (sa taille) : la réponse peut alors rester en cache.
-    #[serde(default)]
-    v: Option<String>,
     /// Le navigateur n'a pas su lire le fichier : il en faut une version convertie.
     #[serde(default)]
     repair: Option<String>,
@@ -112,9 +109,8 @@ pub async fn audio(
         path = copy_of(&app, id, size, path).await?;
     }
     let mut r = serve(path, req).await?;
-    if q.v.is_some() && r.status().is_success() {
-        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=604800"));
-    }
+    // L'écoute reste en mémoire pendant la lecture, jamais dans le cache disque HTTP.
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     Ok(r)
 }
 

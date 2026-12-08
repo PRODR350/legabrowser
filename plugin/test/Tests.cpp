@@ -367,33 +367,6 @@ namespace
         instance->releaseResources();
     }
 
-    // Télécharge un vrai ticket : arguments serveur, JSON du ticket, dossier de travail.
-    void download (const juce::String& server, const juce::File& ticket, const juce::File& work)
-    {
-        lega::Config c;
-        c.server = server;
-        c.save = work.getChildFile ("save");
-        c.cache = work.getChildFile ("cache");
-        const auto files = lega::parseFiles (juce::JSON::parse ("[" + ticket.loadFileAsString() + "]"));
-        check (files.size() == 1, "ticket lu");
-        if (files.size() != 1)
-            return;
-
-        const std::atomic<bool> cancel { false };
-        try
-        {
-            check (! lega::ready (c, files[0]), "rien de pret avant telechargement");
-            const auto f = lega::fetch (c, files[0], cancel);
-            check (f.existsAsFile() && f.getSize() == files[0].size && f.isAChildOf (c.save), "fichier telecharge au bon endroit");
-            const auto again = lega::ready (c, files[0]);
-            check (again && *again == f, "pret sans reseau ensuite");
-        }
-        catch (const std::runtime_error& e)
-        {
-            std::cout << e.what() << std::endl;
-            check (false, "telechargement");
-        }
-    }
 }
 
 int main (int argc, char* argv[])
@@ -407,8 +380,6 @@ int main (int argc, char* argv[])
     chordPlayer();
     if (argc > 1)
         vst3 (juce::String::fromUTF8 (argv[1]));
-    if (argc > 4)
-        download (argv[2], juce::File (juce::String::fromUTF8 (argv[3])), juce::File (juce::String::fromUTF8 (argv[4])));
 
     std::cout << failures << " echec(s)" << std::endl;
     return failures == 0 ? 0 : 1;

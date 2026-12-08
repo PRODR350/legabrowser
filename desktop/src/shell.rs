@@ -57,6 +57,8 @@ pub struct Prefs {
     /// Vide : aucun raccourci global.
     hotkey: String,
     close_to_tray: bool,
+    /// Les anciennes préférences enregistraient la valeur par défaut comme un choix explicite.
+    close_to_tray_set: bool,
     always_on_top: bool,
     mini: bool,
     mini_on_top: bool,
@@ -68,7 +70,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             hotkey: "Ctrl+Alt+L".into(),
-            close_to_tray: true,
+            close_to_tray: false,
+            close_to_tray_set: false,
             always_on_top: false,
             mini: false,
             mini_on_top: true,
@@ -85,7 +88,13 @@ impl Prefs {
     }
 
     fn load() -> Prefs {
-        std::fs::read(Prefs::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(Prefs::path()).ok().and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
+            .unwrap_or_default().migrate()
+    }
+
+    fn migrate(mut self) -> Prefs {
+        if !self.close_to_tray_set { self.close_to_tray = false; }
+        self
     }
 
     fn store(&self) -> anyhow::Result<()> {
@@ -156,7 +165,10 @@ impl Shell {
                 self.prefs.hotkey = text.into();
                 self.hotkey_error.clear();
             }
-            "close_to_tray" => self.prefs.close_to_tray = flag()?,
+            "close_to_tray" => {
+                self.prefs.close_to_tray = flag()?;
+                self.prefs.close_to_tray_set = true;
+            }
             "always_on_top" => self.prefs.always_on_top = flag()?,
             "mini_on_top" => self.prefs.mini_on_top = flag()?,
             "mini" => self.set_mini(window, flag()?),
@@ -496,7 +508,11 @@ mod tests {
     fn older_preference_files_keep_defaults() {
         let prefs: Prefs = serde_json::from_str(r#"{"always_on_top":true}"#).unwrap();
         assert_eq!(prefs.hotkey, "Ctrl+Alt+L");
-        assert!(prefs.close_to_tray && prefs.on_top());
+        assert!(!prefs.close_to_tray && prefs.on_top());
+        let old: Prefs = serde_json::from_str(r#"{"close_to_tray":true}"#).unwrap();
+        assert!(!old.migrate().close_to_tray);
+        let chosen: Prefs = serde_json::from_str(r#"{"close_to_tray":true,"close_to_tray_set":true}"#).unwrap();
+        assert!(chosen.migrate().close_to_tray);
     }
 
     #[cfg(windows)]

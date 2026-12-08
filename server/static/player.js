@@ -3,7 +3,7 @@
    Tant qu'il n'est pas arrivé, la balise audio le lit au fil du téléchargement. */
 const Sounds = (() => {
   // Les sons longs sont lus en streaming : les décoder et les étirer sur le fil UI bloque la liste.
-  const MAX_FILE = 4 << 20, MAX_SECONDS = 12, CACHE_BYTES = 48 << 20, BATCH_BYTES = 4 << 20;
+  const MAX_FILE = 2 << 20, MAX_SECONDS = 8, CACHE_BYTES = 12 << 20, BATCH_BYTES = 1 << 20;
   const cache = new Map();   // adresse → fichier décodé ou en cours de chargement, le plus ancien en tête
   let context = null, output = null, level = 1, queue = [], running = 0;
   let held = false;          // le son demandé n'est pas encore là : les préchargements attendent
@@ -59,7 +59,7 @@ const Sounds = (() => {
     return e;
   }
   function pump() {
-    while (!held && running < 2 && queue.length) {
+    while (!held && running < 1 && queue.length) {
       running++;
       fetchSound(queue.shift(), true).done.finally(() => { running--; pump(); });
     }

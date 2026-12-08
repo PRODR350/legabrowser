@@ -205,7 +205,7 @@
         { key: 'maintenance', label: 'Mode maintenance : lecture seule pour les comptes non administrateurs', type: 'check' },
         { key: 'maintenance_message', label: 'Message de maintenance', type: 'area' },
         { key: 'rescan_minutes', label: 'Analyser le dossier principal toutes les… (minutes)', type: 'number', hint: '0 : seulement à la demande' },
-        { key: 'preview_days', label: 'Garder les écoutes converties (jours)', type: 'number', hint: '0 : sans limite' },
+        { key: 'preview_days', label: 'Garder les écoutes converties (jours)', type: 'number', hint: '0 : sans limite de durée ; cache limité à 512 Mo' },
       ]),
       panel('Entretien', h('div', { className: 'row' },
         run('Analyser le dossier', 'rescan'),

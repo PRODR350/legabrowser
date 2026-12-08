@@ -48,7 +48,7 @@ docker run -d --name legabrowser --restart unless-stopped -p 8787:8787 -v /DATA/
 
 4. Ouvrir aussitôt `http://<ip-du-serveur>:8787` et créer le compte administrateur avant quelqu'un d'autre du réseau. Ensuite, pour fermer les inscriptions, relancer avec `LS_ALLOW_REGISTRATION=false`.
 
-Le dossier des samples est monté sous `/library` (en lecture et écriture : les packs importés y sont rangés) : dans **Réglages**, garder `/library` (un chemin Windows n'existe pas dans le conteneur). Dans l'application Windows, indiquer `http://<ip-du-serveur>:8787` comme adresse et, dans **Lier le dossier principal**, le même dossier vu par le partage réseau (ex. `\\zimaos\Media\Samples`) pour que FL Studio reçoive les fichiers d'origine.
+Le dossier des samples est monté sous `/library` (en lecture et écriture : les packs importés y sont rangés) : dans **Réglages**, garder `/library` (un chemin Windows n'existe pas dans le conteneur). Dans l'application Windows, indiquer `http://<ip-du-serveur>:8787` comme adresse. Pour lire directement les fichiers dans l'explorateur Windows et FL Studio, suivre la section « Disque cloud Windows » ci-dessous.
 
 Suivre le démarrage : `docker logs -f legabrowser`.
 
@@ -123,18 +123,24 @@ cmake -S plugin -B target\plugin -A x64; cmake --build target\plugin --config Re
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\legasplice.iss
 ```
 
-Dans **Réglages** :
-- **Lier le dossier principal** : le même dossier que `LIBRARY_PATH`, vu depuis ce PC. FL Studio reçoit alors les fichiers d'origine.
-- **Dossier de sauvegarde** (par défaut `Documents\LegaBrowser`, ou `Documents\LegaSplice` s'il existe déjà) : reçoit les fichiers téléchargés. Ne pas les déplacer, les projets FL pointent dessus.
+Dans **Réglages**, **Installer le disque** monte un partage déjà accessible depuis Windows. **Lier un dossier réseau** permet aussi de sélectionner un partage monté manuellement. L'application ne télécharge plus automatiquement la bibliothèque sur le PC. Les anciennes copies locales sont conservées pour éviter de casser des projets FL qui les référencent.
+
+## Disque cloud Windows
+
+Le conteneur HTTP sur le port 8787 ne peut pas, à lui seul, devenir un disque Windows. Sur le serveur, exposer le dossier hôte utilisé pour `/library` (par exemple `/DATA/Media/Samples`) comme **partage SMB distinct**, dont la racine est exactement ce dossier. Donner un accès en lecture seule aux utilisateurs Windows, activer le chiffrement SMB 3 et réserver l'accès au réseau privé ou au VPN. Les identifiants du partage sont gérés par Windows, séparément des comptes LegaBrowser. Désactiver la disponibilité hors connexion du partage pour éviter que Windows en conserve une copie disque.
+
+Sur le PC, dans **Réglages › Application Windows**, renseigner le chemin du partage, par exemple `\\10.242.0.1\Samples`, choisir une lettre libre et cliquer **Installer le disque**. Le bouton refuse un autre hôte que celui de LegaBrowser et exige le chiffrement SMB 3. Le disque apparaît ensuite dans l'explorateur Windows ; **Ajouter le disque à FL Studio** le met dans son navigateur. Si le partage n'existe pas encore ou si le port SMB est fermé, le bouton affiche une erreur et aucun sample n'est copié.
+
+L'écoute dans l'application utilise le flux du serveur avec `Cache-Control: no-store` et un petit tampon en mémoire. L'application ne crée plus de miroir local. Windows, le navigateur ou FL Studio peuvent néanmoins garder des données temporaires en mémoire ou écrire leurs propres fichiers ; on ne peut pas garantir zéro octet local à l'échelle du système.
 
 ## Onglet FL Studio
 
-L'installeur le propose ; il s'ajoute aussi depuis **Réglages** de l'application. Fermer FL Studio pendant l'installation, puis se connecter une fois dans l'application pour lancer la synchronisation.
+Le navigateur de fichiers de FL Studio ne lit pas une bibliothèque HTTP. Le plugin VST3 LegaBrowser affiche l'application cloud et permet d'écouter les samples sans miroir local. Pour voir des fichiers dans l'explorateur Windows ou FL, le dossier du serveur doit être exposé séparément par un partage réseau sécurisé et monté sur Windows.
 
-- L'onglet **LegaBrowser** du navigateur de FL range les imports partagés (samples par catégorie, presets par VST, MIDI, projets, archives), les favoris, les collections et le dossier principal lié.
-- La synchronisation tourne en arrière-plan toutes les 20 secondes et ne fait qu'ajouter : rien n'est supprimé ni remplacé sur le disque. FL peut demander un rafraîchissement du navigateur (Ctrl+R).
-- Envoyer depuis FL : menu **Tools › LegaBrowser - Envoyer un fichier**, ou enregistrer / exporter dans le dossier **À envoyer** de l'onglet (un sous-dossier = un pack). FL Studio ne permet pas de placer un bouton dans l'onglet lui-même.
-- Ajouter un dossier à l'onglet (partage réseau du serveur par exemple) : une ligne `Nom=chemin` dans `Onglet FL\Dossiers en plus.txt`.
+- L'ancienne synchronisation automatique des imports, favoris et collections est désactivée. Le lancement historique `--sync` quitte immédiatement et l'installeur retire son entrée de démarrage Windows.
+- L'ancien onglet FL peut être retiré depuis les réglages. Ses anciennes copies ne sont jamais effacées automatiquement : vérifie les projets qui y font référence avant de les supprimer.
+- Envoyer depuis FL : menu **Tools › LegaBrowser - Envoyer un fichier** si l'outil était déjà installé, ou ouvre l'application et importe directement le fichier dans le cloud.
+- Un partage réseau du serveur déjà monté peut être lié dans l'application, puis ajouté à l'onglet FL. Cela ne crée pas de copie complète sur le PC.
 - L'icône de l'onglet est choisie parmi celles de FL Studio, qui n'accepte pas d'image.
 
 ## Fonctions

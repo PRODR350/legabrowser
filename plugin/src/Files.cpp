@@ -1,5 +1,4 @@
 #include "Files.h"
-#include <stdexcept>
 
 namespace lega
 {
@@ -18,86 +17,8 @@ namespace
         "flp als alc alp cpr rpp ptx song bwproject rns reason mxprj "
         "zip rar 7z";
 
-    [[noreturn]] void fail (const juce::String& message) { throw std::runtime_error (message.toStdString()); }
-
     bool hasSize (const juce::File& f, juce::int64 size) { return f.existsAsFile() && f.getSize() == size; }
 
-    juce::File cached (const Config& c, const Remote& r)
-    {
-        juce::String key;
-        for (auto p = c.server.getCharPointer(); ! p.isEmpty(); ++p)
-            if (*p < 128 && juce::CharacterFunctions::isLetterOrDigit (*p))
-                key += *p;
-
-        return c.cache.getChildFile ("files").getChildFile (key)
-                .getChildFile (juce::String (r.id) + "-" + juce::String (r.size));
-    }
-
-    juce::File download (const Config& c, const Remote& r, const std::atomic<bool>& cancel)
-    {
-        const auto target = cached (c, r);
-        if (hasSize (target, r.size))
-            return target;
-
-        if (r.ticket.isEmpty() || ! r.ticket.containsOnly ("0123456789abcdefABCDEF"))
-            fail ("ticket invalide");
-
-        if (target.getParentDirectory().createDirectory().failed())
-            fail ("dossier de cache inaccessible");
-
-        int status = 0;
-        auto in = juce::URL (c.server + "/api/tickets/" + r.ticket)
-                      .createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                              .withConnectionTimeoutMs (5000)
-                                              .withNumRedirectsToFollow (0)
-                                              .withStatusCode (&status));
-        if (in == nullptr || status != 200)
-            fail ("téléchargement refusé (" + juce::String (status) + ")");
-
-        const auto part = target.getSiblingFile (target.getFileName() + "." + juce::Uuid().toString() + ".part");
-        {
-            juce::FileOutputStream out (part);
-            if (! out.openedOk())
-                fail ("écriture impossible");
-
-            juce::HeapBlock<char> buffer (65536);
-            while (! cancel)
-            {
-                const auto n = in->read (buffer, 65536);
-                if (n <= 0)
-                    break;
-                if (! out.write (buffer, (size_t) n))
-                    fail ("écriture impossible");
-            }
-        }
-
-        if (cancel || ! hasSize (part, r.size))
-        {
-            part.deleteFile();
-            fail ("téléchargement incomplet");
-        }
-
-        if (! part.moveFileTo (target))
-        {
-            part.deleteFile();
-            if (! hasSize (target, r.size))
-                fail ("fichier de cache non enregistré");
-        }
-        return target;
-    }
-
-    juce::File place (const Config& c, const juce::File& source, const Remote& r)
-    {
-        const auto target = destination (c, r);
-        if (! target)
-            fail ("nom de fichier refusé");
-
-        if (! hasSize (*target, r.size)
-            && (target->getParentDirectory().createDirectory().failed() || ! source.copyFileTo (*target)))
-            fail ("copie impossible");
-
-        return *target;
-    }
 }
 
 Config loadConfig()
@@ -214,40 +135,7 @@ std::optional<juce::File> destination (const Config& c, const Remote& r)
 
 std::optional<juce::File> ready (const Config& c, const Remote& r)
 {
-    if (auto p = original (c, r))
-        return p;
-
-    const auto target = destination (c, r);
-    if (! target)
-        return {};
-    if (hasSize (*target, r.size))
-        return target;
-
-    const auto local = cached (c, r);
-    if (! hasSize (local, r.size))
-        return {};
-
-    try { return place (c, local, r); }
-    catch (const std::runtime_error&) { return {}; }
+    return original (c, r);
 }
 
-void prefetch (const Config& c, const Remote& r, const std::atomic<bool>& cancel)
-{
-    if (! original (c, r))
-        download (c, r, cancel);
-}
-
-juce::File fetch (const Config& c, const Remote& r, const std::atomic<bool>& cancel)
-{
-    if (auto p = original (c, r))
-        return *p;
-    return place (c, download (c, r, cancel), r);
-}
-
-juce::File save (const Config& c, const Remote& r, const std::atomic<bool>& cancel)
-{
-    if (auto p = original (c, r))
-        return place (c, *p, r);
-    return place (c, download (c, r, cancel), r);
-}
 }

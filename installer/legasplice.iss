@@ -22,7 +22,6 @@ UninstallDisplayIcon={app}\LegaBrowser.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; La synchronisation tourne sans fenêtre : il faut pouvoir l'arrêter pour remplacer l'exécutable.
 CloseApplications=force
 
 [Languages]
@@ -30,8 +29,6 @@ Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "fltab"; Description: "Installer l'onglet LegaBrowser et le bouton d'envoi dans FL Studio"; GroupDescription: "FL Studio :"
-Name: "fltab\sync"; Description: "Garder l'onglet à jour en arrière-plan (démarre avec Windows)"; GroupDescription: "FL Studio :"
 Name: "vst3"; Description: "Installer le plugin LegaBrowser (VST3, Windows demande les droits administrateur)"; GroupDescription: "Plugin :"
 
 [InstallDelete]
@@ -52,13 +49,12 @@ Name: "{autoprograms}\LegaBrowser - Envoyer un fichier"; Filename: "{app}\LegaBr
 Name: "{autodesktop}\LegaBrowser"; Filename: "{app}\LegaBrowser.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LegaBrowser Sync"; ValueData: """{app}\LegaBrowser.exe"" --sync"; Flags: uninsdeletevalue; Tasks: fltab\sync
+; Supprime l'ancienne tâche qui copiait automatiquement la bibliothèque sur ce PC.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "LegaBrowser Sync"; Flags: deletevalue
 ; Valeur créée par le réglage « Démarrer avec Windows » de l'application : à retirer avec elle.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "LegaBrowser"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
-Filename: "{app}\LegaBrowser.exe"; Parameters: "--install-fl"; StatusMsg: "Installation de l'onglet FL Studio..."; Flags: runhidden waituntilterminated; Tasks: fltab
-Filename: "{app}\LegaBrowser.exe"; Parameters: "--sync"; Flags: nowait; Tasks: fltab\sync
 Filename: "{app}\LegaBrowser.exe"; Description: "{cm:LaunchProgram,LegaBrowser}"; Flags: nowait postinstall skipifsilent
 ; Mise à jour lancée par l'application : elle la rouvre comme elle était.
 Filename: "{app}\LegaBrowser.exe"; Flags: nowait; Check: Updating('show')
@@ -78,7 +74,7 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if (CurPageID = wpReady) and (WizardIsTaskSelected('fltab') or WizardIsTaskSelected('vst3')) and not WizardSilent then
+  if (CurPageID = wpReady) and WizardIsTaskSelected('vst3') and not WizardSilent then
     while Result and (FindWindowByClassName('TFruityLoopsMainForm') <> 0) do
       Result := MsgBox('Ferme FL Studio pour continuer l''installation, puis clique sur OK.', mbInformation, MB_OKCANCEL) = IDOK;
 end;

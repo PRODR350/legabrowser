@@ -2,9 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+mod drive;
 mod fl;
 mod shell;
-mod sync;
 mod update;
 
 use files::{Config, RemoteFile};
@@ -27,8 +27,6 @@ struct Message {
     #[serde(default)]
     path: String,
     #[serde(default)]
-    token: String,
-    #[serde(default)]
     key: String,
     #[serde(default)]
     value: serde_json::Value,
@@ -38,6 +36,7 @@ enum UserEvent {
     Ipc(Message),
     Drag(Vec<std::path::PathBuf>),
     Toast(String),
+    Mounted(std::path::PathBuf),
     Show,
     Shell(shell::Action),
     /// Le serveur injoignable au lancement (démarrage avec Windows) répond désormais.
@@ -81,13 +80,13 @@ fn left_button_down() -> bool {
     true
 }
 
-/// Ouvre un lien déjà vérifié par `files::web_link` dans le navigateur par défaut.
+/// Ouvre un lien vérifié ou un fichier local avec son association Windows.
 #[cfg(windows)]
-fn open_in_browser(link: &str) -> bool {
+fn shell_open(link: &str) -> bool {
     shell_execute("open", link)
 }
 #[cfg(not(windows))]
-fn open_in_browser(_: &str) -> bool {
+fn shell_open(_: &str) -> bool {
     false
 }
 
@@ -164,7 +163,7 @@ fn config_message(config: &Config) -> serde_json::Value {
     let mut message = config.describe();
     message["fl_installed"] = fl::installed().into();
     message["fl_folder"] = serde_json::json!(fl::mirror_dir(config));
-    message["fl_status"] = sync::last_status().into();
+    message["fl_status"] = "Mode cloud : aucune synchronisation locale".into();
     message
 }
 
@@ -225,7 +224,8 @@ fn main() -> anyhow::Result<()> {
         return fl::uninstall();
     }
     if flag("--sync") {
-        sync::run();
+        // Compatibilité avec l'ancienne tâche de démarrage : aucune copie locale.
+        return Ok(());
     }
     // Lancé depuis le menu Tools de FL, qui ne passe pas d'argument : le nom de l'exécutable décide.
     let upload = flag("--upload")
@@ -250,10 +250,6 @@ fn main() -> anyhow::Result<()> {
         config.server_url = url;
     }
     let start_url = move |url: &str| if upload { format!("{url}/?upload") } else { url.to_string() };
-    if !upload {
-        std::thread::spawn(|| sync::run());
-    }
-
     let (title, size) = if upload {
         ("LegaBrowser – Envoyer", LogicalSize::new(760.0, 820.0))
     } else {
@@ -427,6 +423,9 @@ fn main() -> anyhow::Result<()> {
                 let action = if msg.cmd == "win:pin" { shell::Action::Pin } else { shell::Action::Mini };
                 let _ = proxy.send_event(UserEvent::Shell(action));
             }
+            Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd == "win:quit" => {
+                *flow = ControlFlow::Exit;
+            }
             Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd.starts_with("win:") => {
                 if window_command(&window, &msg.cmd["win:".len()..]) {
                     if shell.as_ref().is_some_and(shell::Shell::closes_to_tray) {
@@ -490,6 +489,16 @@ fn main() -> anyhow::Result<()> {
             Event::UserEvent(UserEvent::Toast(message)) => {
                 notify(&webview, serde_json::json!({ "type": "toast", "message": message }));
             }
+            Event::UserEvent(UserEvent::Mounted(root)) => {
+                config.library_dir = Some(root.clone());
+                if let Err(e) = config.store().and_then(|()| fl::refresh(&config)) {
+                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Disque monté, réglage non enregistré : {e}") }));
+                } else {
+                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Disque du serveur prêt : {}", root.display()) }));
+                }
+                notify(&webview, config_message(&config));
+                let _ = std::process::Command::new("explorer").arg(root).spawn();
+            }
             Event::UserEvent(UserEvent::Drag(paths)) => {
                 // Lancer un glisser bouton relâché déposerait le fichier sous le curseur.
                 if !left_button_down() {
@@ -505,49 +514,29 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Event::UserEvent(UserEvent::Ipc(msg)) => match msg.cmd.as_str() {
-                "prepare" => {
-                    let config = config.clone();
-                    in_background(&proxy, move || {
-                        for f in &msg.files {
-                            config.prefetch(f)?;
-                        }
-                        Ok(None)
-                    });
+                "mount_drive" => {
+                    let (server, share, letter) = (config.server_url.clone(), msg.path, msg.key);
+                    in_background(&proxy, move || drive::mount(&server, &share, &letter).map(|p| Some(UserEvent::Mounted(p))));
                 }
+                "prepare" => {}
                 "drag" if !msg.files.is_empty() => {
-                    match msg.files.iter().map(|f| config.ready(f)).collect::<Option<Vec<_>>>() {
+                    match msg.files.iter().map(|f| config.original(f)).collect::<Option<Vec<_>>>() {
                         Some(paths) => {
                             let _ = proxy.send_event(UserEvent::Drag(paths));
                         }
                         None => {
-                            let config = config.clone();
-                            in_background(&proxy, move || {
-                                let paths = msg.files.iter().map(|f| config.fetch(f)).collect::<anyhow::Result<_>>()?;
-                                Ok(Some(UserEvent::Drag(paths)))
-                            });
+                            let _ = proxy.send_event(UserEvent::Toast(
+                                "Glisser impossible : FL Studio exige un fichier accessible par chemin. Aucun sample cloud n'est copié sur ce PC.".into()
+                            ));
                         }
                     }
                 }
                 "save" => {
-                    let config = config.clone();
-                    in_background(&proxy, move || {
-                        for f in &msg.files {
-                            config.save(f)?;
-                        }
-                        Ok(Some(UserEvent::Toast(format!(
-                            "{} fichier(s) dans {}",
-                            msg.files.len(),
-                            config.save_dir.display()
-                        ))))
-                    });
+                    let _ = proxy.send_event(UserEvent::Toast("Copie locale désactivée en mode cloud".into()));
                 }
-                "link_library" | "choose_save" => {
+                "link_library" => {
                     if let Some(dir) = rfd::FileDialog::new().set_parent(&window).pick_folder() {
-                        if msg.cmd == "link_library" {
-                            config.library_dir = Some(dir);
-                        } else {
-                            config.save_dir = dir;
-                        }
+                        config.library_dir = Some(dir);
                         if let Err(e) = config.store().and_then(|()| fl::refresh(&config)) {
                             let _ = proxy.send_event(UserEvent::Toast(format!("Réglage non enregistré : {e}")));
                         }
@@ -568,27 +557,15 @@ fn main() -> anyhow::Result<()> {
                     notify(&webview, config_message(&config));
                 }
                 "config" => notify(&webview, config_message(&config)),
-                "device" => {
-                    let server = config.server_url.clone();
-                    in_background(&proxy, move || {
-                        sync::set_token(&server, &msg.token)?;
-                        Ok(None)
-                    });
-                }
                 "install_fl" | "remove_fl" => {
                     let (result, done) = if msg.cmd == "install_fl" {
                         (config.store().and_then(|()| fl::install(&config)), "Onglet LegaBrowser installé : redémarre FL Studio")
                     } else {
-                        (fl::uninstall(), "Onglet retiré, les fichiers synchronisés sont conservés")
+                        (fl::uninstall(), "Onglet retiré ; les anciennes copies locales sont conservées")
                     };
                     let message = result.map_or_else(|e| format!("Erreur : {e:#}"), |()| done.to_string());
                     let _ = proxy.send_event(UserEvent::Toast(message));
                     notify(&webview, config_message(&config));
-                }
-                "open_outbox" => {
-                    let outbox = fl::mirror_dir(&config).join(fl::OUTBOX);
-                    let _ = std::fs::create_dir_all(&outbox);
-                    let _ = std::process::Command::new("explorer").arg(outbox).spawn();
                 }
                 "open_pack" => {
                     let mut library = config.library_dir.clone();
@@ -616,12 +593,8 @@ fn main() -> anyhow::Result<()> {
                         let _ = proxy.send_event(UserEvent::Toast("Impossible d’ouvrir ce dossier".into()));
                     }
                 }
-                "open_save" => {
-                    let _ = std::fs::create_dir_all(&config.save_dir);
-                    let _ = std::process::Command::new("explorer").arg(&config.save_dir).spawn();
-                }
                 "open_link" => {
-                    if !files::web_link(&msg.url).is_some_and(open_in_browser) {
+                    if !files::web_link(&msg.url).is_some_and(shell_open) {
                         let _ = proxy.send_event(UserEvent::Toast("Impossible d’ouvrir ce lien".into()));
                     }
                 }

@@ -420,21 +420,12 @@ fn analyze_one(app: &App, id: i64, path: &Path) -> anyhow::Result<()> {
     )?;
     let copies = app.cfg.data_dir.join("preview");
     let (d, playable) = match analyze::decode_safe(path) {
-        Ok(d) if !analyze::rare(path) => {
-            // L'écoute convertie est préparée ici pour partir sans attendre.
-            if analyze::needs_conversion(path) {
-                if let Err(e) = analyze::playable_copy(&copies, id, size, path) {
-                    eprintln!("conversion {} : {e:#}", path.display());
-                }
-            }
-            (d, 0)
-        }
-        // Original illisible : une copie réparée prend sa place, le fichier n'est pas modifié.
-        native => {
-            let copy = analyze::playable_copy(&copies, id, size, path).map_err(|e| match native {
-                Err(first) => anyhow::anyhow!("{first:#} ; réparation impossible : {e:#}"),
-                Ok(_) => e,
-            })?;
+        // La copie pour le navigateur ne se crée qu'à la première écoute.
+        Ok(d) => (d, i64::from(analyze::rare(path)) * 2),
+        // Si l'original est illisible, la réparation sert à l'analyse et à l'écoute.
+        Err(first) => {
+            let copy = analyze::playable_copy(&copies, id, size, path)
+                .map_err(|e| anyhow::anyhow!("{first:#} ; réparation impossible : {e:#}"))?;
             (analyze::decode_safe(&copy)?, 2)
         }
     };

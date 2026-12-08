@@ -30,7 +30,7 @@ async function classify(ids, change) {
 let photos = {};
 const photoOf = (name) => (Object.hasOwn(photos, name) ? photos[name] : '');
 const avatar = (name) => h('span', { className: `avatar${name ? '' : ' unknown'}`, style: `--hue:${hash(name) % 360}` },
-  photoOf(name) ? h('img', { src: photoOf(name), alt: '' }) : name ? name.slice(0, 1).toUpperCase() : '?');
+  photoOf(name) ? h('img', { src: photoOf(name), alt: '', loading: 'lazy', decoding: 'async' }) : name ? name.slice(0, 1).toUpperCase() : '?');
 const day = (time) => new Date(time * 1000).toLocaleDateString('fr-FR');
 
 // Un artiste est un compte du serveur ; les projets qu'aucun compte ne revendique restent à part.
@@ -124,9 +124,7 @@ function projectRow(p) {
     h('div', { className: 'actions' },
       h('button', { type: 'button', title: 'Détails', onclick: guard(() => details(p)) }, ic('project')),
       h('button', { type: 'button', title: 'Artiste et état', onclick: () => classifyDialog(p) }, ic('edit')),
-      native
-        ? h('button', { type: 'button', title: 'Sauvegarder dans le dossier FL', onclick: guard(() => sendNative('save', pickedWith(p))) }, ic('save'))
-        : h('a', { title: 'Télécharger', href: `/api/samples/${p.id}/download`, download: p.filename }, ic('download'))));
+      null));
   draggableFile(el, p, () => pickedWith(p));
   return el;
 }

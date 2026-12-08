@@ -1,6 +1,6 @@
 //! Réglages locaux et mise à disposition des fichiers pour FL Studio.
 
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -25,12 +25,8 @@ const ALLOWED: &[&str] = &[
 
 #[derive(Deserialize, Clone)]
 pub struct RemoteFile {
-    pub id: i64,
-    pub ticket: String,
-    pub filename: String,
     pub root: String,
     pub rel_path: String,
-    pub pack: String,
     pub size: u64,
 }
 
@@ -187,93 +183,6 @@ impl Config {
         has_size(&p, f.size).then_some(p)
     }
 
-    /// Emplacement définitif : FL Studio mémorise ce chemin dans le projet.
-    fn destination(&self, f: &RemoteFile) -> Result<PathBuf> {
-        ensure!(is_allowed(&f.filename), "type de fichier refusé");
-        let mut p = self.save_dir.join(component(&f.pack)?);
-        let parts: Vec<&str> = f.rel_path.split('/').collect();
-        // Le premier niveau désigne le pack, le dernier le fichier.
-        for part in parts.iter().take(parts.len().saturating_sub(1)).skip(1) {
-            p.push(component(part)?);
-        }
-        let name = component(&f.filename)?;
-        let target = p.join(&name);
-        if !target.exists() || has_size(&target, f.size) {
-            return Ok(target);
-        }
-        let (stem, ext) = name.rsplit_once('.').ok_or_else(|| anyhow!("extension absente"))?;
-        Ok(p.join(format!("{stem} ({}).{ext}", f.id)))
-    }
-
-    fn cached(&self, f: &RemoteFile) -> PathBuf {
-        let key: String = self.server_url.chars().filter(char::is_ascii_alphanumeric).collect();
-        app_cache().join("files").join(key).join(format!("{}-{}", f.id, f.size))
-    }
-
-    fn download(&self, f: &RemoteFile) -> Result<PathBuf> {
-        let target = self.cached(f);
-        if has_size(&target, f.size) {
-            return Ok(target);
-        }
-        ensure!(f.ticket.chars().all(|c| c.is_ascii_hexdigit()), "ticket invalide");
-        fs::create_dir_all(target.parent().unwrap())?;
-        let part = target.with_extension(format!("{:?}.part", std::thread::current().id()));
-        let response = agent().get(&format!("{}/api/tickets/{}", self.server_url, f.ticket)).call()?;
-        std::io::copy(&mut response.into_reader(), &mut fs::File::create(&part)?)?;
-        if !has_size(&part, f.size) {
-            let _ = fs::remove_file(&part);
-            return Err(anyhow!("téléchargement incomplet"));
-        }
-        if let Err(e) = fs::rename(&part, &target) {
-            let _ = fs::remove_file(&part);
-            ensure!(has_size(&target, f.size), "{e}");
-        }
-        Ok(target)
-    }
-
-    fn place(&self, source: &Path, f: &RemoteFile) -> Result<PathBuf> {
-        let target = self.destination(f)?;
-        if !has_size(&target, f.size) {
-            fs::create_dir_all(target.parent().unwrap())?;
-            fs::copy(source, &target)?;
-        }
-        Ok(target)
-    }
-
-    /// Chemin utilisable immédiatement, sans réseau.
-    pub fn ready(&self, f: &RemoteFile) -> Option<PathBuf> {
-        if let Some(p) = self.original(f) {
-            return Some(p);
-        }
-        let target = self.destination(f).ok()?;
-        if has_size(&target, f.size) {
-            return Some(target);
-        }
-        let cached = self.cached(f);
-        has_size(&cached, f.size).then(|| self.place(&cached, f).ok()).flatten()
-    }
-
-    /// Anticipe le téléchargement au clic, sans remplir le dossier de sauvegarde.
-    pub fn prefetch(&self, f: &RemoteFile) -> Result<()> {
-        if self.original(f).is_none() {
-            self.download(f)?;
-        }
-        Ok(())
-    }
-
-    pub fn fetch(&self, f: &RemoteFile) -> Result<PathBuf> {
-        match self.original(f) {
-            Some(p) => Ok(p),
-            None => self.place(&self.download(f)?, f),
-        }
-    }
-
-    pub fn save(&self, f: &RemoteFile) -> Result<PathBuf> {
-        match self.original(f) {
-            Some(p) => self.place(&p, f),
-            None => self.place(&self.download(f)?, f),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -292,30 +201,6 @@ mod tests {
             assert_eq!(pack_folder(&lib, refused), None, "{refused}");
         }
         fs::remove_dir_all(root).unwrap();
-    }
-
-    fn file(pack: &str, rel: &str, name: &str) -> RemoteFile {
-        RemoteFile {
-            id: 1,
-            ticket: "ab".into(),
-            filename: name.into(),
-            root: "up".into(),
-            rel_path: rel.into(),
-            pack: pack.into(),
-            size: 4,
-        }
-    }
-
-    #[test]
-    fn destinations_stay_inside() {
-        let c = Config { server_url: "http://x".into(), library_dir: None, save_dir: PathBuf::from("save") };
-        let p = c.destination(&file("My Pack", "3/Kicks/k.wav", "k.wav")).unwrap();
-        assert_eq!(p, Path::new("save").join("My Pack").join("Kicks").join("k.wav"));
-        assert!(c.destination(&file("..", "3/k.wav", "k.wav")).is_err());
-        assert!(c.destination(&file("p", "3/../k.wav", "k.wav")).is_err());
-        assert!(c.destination(&file("p", "3/k.exe", "k.exe")).is_err());
-        assert!(c.destination(&file("p", "3/Song.flp", "Song.flp")).is_ok());
-        assert!(c.destination(&file("p", "3/Bass.SerumPreset", "Bass.SerumPreset")).is_ok());
     }
 
     #[test]

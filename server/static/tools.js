@@ -106,9 +106,6 @@ function copyText(text) {
   area.remove();
   toast(done ? 'Copié' : 'Copie impossible');
 }
-function download(s) {
-  h('a', { href: `/api/samples/${s.id}/download`, download: s.filename }).click();
-}
 function sampleEntries(s, index) {
   const sound = s.family === 'audio', playable = playableFile(s), many = targets(s).length;
   return [
@@ -121,8 +118,6 @@ function sampleEntries(s, index) {
     ['Voir le pack', () => openPack(s.pack_id)],
     playable && ['Fiche détaillée', () => details(s)],
     ['Copier le nom', () => copyText(s.name)],
-    native ? [many > 1 ? `Sauvegarder ${many} fichiers pour FL` : 'Sauvegarder dans le dossier FL', () => sendNative('save', targets(s))]
-      : ['Télécharger', () => download(s)],
     s.editable && ['Modifier les métadonnées', () => editSample(s)],
   ].filter(Boolean);
 }

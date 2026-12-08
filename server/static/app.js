@@ -2,14 +2,14 @@
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const NOTES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
-const PAGE = 100;
+const PAGE = 60;
 const native = Boolean(window.LS_DESKTOP && window.ipc);
 const SEARCHING = ['explore', 'favorites', 'mine', 'recent'];
 
 let me = null;
 let service = {};          // personnalisation et limites choisies par l'administrateur
 const can = (perm) => Boolean(me) && (me.is_admin || me.perms.includes(perm));
-const canZip = () => can('download') && (me.is_admin || service.zip_downloads);
+const canZip = () => false;
 let view = 'explore';
 let scope = {};            // folder / collection / favorite / owner : contexte choisi dans la barre latérale
 let items = [], total = 0;
@@ -17,7 +17,6 @@ let selected = new Set(), cursor = -1, current = null;
 let seed = 1, requestNo = 0;
 // Réponses de recherche récentes : revenir sur une frappe ou un filtre ne redemande rien au serveur.
 const answers = new Map();
-const tickets = new Map();
 
 function h(tag, props, ...children) {
   const el = document.createElement(tag);
@@ -92,11 +91,14 @@ $('#auth-form').addEventListener('submit', async (e) => {
 
 $('#logout').onclick = guard(async () => {
   await api('/api/auth/logout', 'POST');
-  if (native) window.ipc.postMessage(JSON.stringify({ cmd: 'device', token: '' }));
   audio.pause();
   scoreDeck.pause();
   await showAuth();
 });
+if (native) {
+  $('#quit-app').hidden = false;
+  $('#quit-app').onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: 'win:quit' }));
+}
 
 /* ---------- filtres et URL ---------- */
 const controls = $$('[data-f]');
@@ -228,8 +230,8 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------- palette de commandes ---------- */
 let packList = [];
-const PACK_BATCH = 60;
-const packsPage = { all: [], rows: [], stamp: '', shown: PACK_BATCH, top: 0,
+const PACK_BATCH = 36;
+const packsPage = { all: [], rows: [], stamp: '', shown: PACK_BATCH, top: 0, loadedAt: 0, userId: null,
   layout: localStorage.getItem('packs-layout') === 'list' ? 'list' : 'grid', sort: localStorage.getItem('packs-sort') || 'name' };
 const palette = { items: [], index: 0, no: 0, timer: 0 };
 function openPalette() {
@@ -304,7 +306,7 @@ $('#pal-q').addEventListener('keydown', (e) => {
 $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
 
 const FRESH = 30000;
-let asking, awaited = 0, warming;
+let asking, awaited = 0;
 async function search(append = false, reuse = false) {
   const no = ++requestNo;
   if (!append) awaited = no;
@@ -330,7 +332,7 @@ async function search(append = false, reuse = false) {
     if (no !== requestNo) return;
     answers.delete(query);
     answers.set(query, { at: Date.now(), data: structuredClone(data) });
-    if (answers.size > 40) answers.delete(answers.keys().next().value);
+    if (answers.size > 8) answers.delete(answers.keys().next().value);
   }
   $('#results').classList.remove('loading');
   awaited = 0;
@@ -344,18 +346,13 @@ async function search(append = false, reuse = false) {
   const start = items.length;
   if (params.has('recent') && !sortSelect.value) byRecency(data.items);
   items.push(...data.items);
-  data.items.forEach((s, i) => $('#results').append(row(s, start + i)));
+  $('#results').append(...data.items.map((s, i) => row(s, start + i)));
   if (!items.length) $('#results').append(h('div', { className: 'empty' }, params.has('recent') && !recentIds().length ? 'Rien écouté pour le moment.' : 'Aucun fichier ne correspond.'));
   $('#count').textContent = `${total} fichier${total > 1 ? 's' : ''}`;
   $('#more').hidden = items.length >= total || !data.items.length;
   // Ré-observer redemande un avis : le bouton peut être resté à portée après l'ajout.
   nextPage.unobserve($('#more'));
   nextPage.observe($('#more'));
-  if (!append) {
-    clearTimeout(warming);
-    // Laisser le résultat s'afficher avant de lire des fichiers audio en arrière-plan.
-    warming = setTimeout(() => Sounds.prefetch(items.filter((s) => s.family === 'audio').slice(0, 2)), 500);
-  }
   crumbs();
   markScope();
   syncFilterUi();
@@ -372,7 +369,7 @@ function loadMore() {
 }
 $('#more').onclick = guard(loadMore);
 const nextPage = new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) guard(loadMore)(); },
-  { root: $('main'), rootMargin: '0px 0px 1200px' });
+  { root: $('main'), rootMargin: '0px 0px 900px' });
 
 function crumbs() {
   const el = $('#crumbs');
@@ -460,7 +457,7 @@ function showView(name, keepScope) {
   if (searching) guard(() => search())();
   // Sans filtre dans l'adresse, un rechargement revient à l'accueil.
   if (name === 'home') { history.replaceState(null, '', location.pathname); guard(loadHome)(); }
-  if (name === 'packs') guard(loadPacks)();
+  if (name === 'packs') guard(() => loadPacks(false))();
   if (name === 'artists') guard(loadArtists)();
   if (name === 'wanted') guard(loadWanted)();
   if (name === 'beat') renderBeat();
@@ -557,7 +554,12 @@ function ic(name) {
 const fmtBpm = (b) => (b == null ? '—' : String(Math.round(b * 10) / 10));
 
 const coverRevision = new Map();
-const coverImage = (pack, className) => h('img', { className, src: `/api/packs/${pack}/cover${coverRevision.has(pack) ? `?v=${coverRevision.get(pack)}` : ''}`, alt: '', loading: 'lazy', draggable: false, onerror: (e) => e.target.remove() });
+const coverImage = (pack, className, eager = false) => h('img', {
+  className,
+  alt: '', loading: eager ? 'eager' : 'lazy', decoding: 'async', fetchPriority: eager ? 'high' : 'low',
+  draggable: false, onload: (e) => e.target.classList.add('loaded'), onerror: (e) => e.target.remove(),
+  src: `/api/packs/${pack}/cover${coverRevision.has(pack) ? `?v=${coverRevision.get(pack)}` : ''}`,
+});
 
 // Les formes d'onde ne sont dessinées qu'à l'approche de l'écran.
 const waveSight = new IntersectionObserver((seen) => {
@@ -579,7 +581,7 @@ function row(s, index) {
   }
   const chip = (filter, value, label = value, kind = 'chip') => h('button', { type: 'button', className: kind, onclick: () => filterBy(filter, value) }, label);
   const star = h('button', { title: 'Favori (F)', className: s.favorite ? 'on' : '', onclick: guard(() => toggleFavorite(s)) }, ic('star'));
-  const el = h('div', { className: 'sample', draggable: true, title: s.rel_path },
+  const el = h('div', { className: 'sample', draggable: native, title: s.rel_path },
     h('input', { type: 'checkbox', className: 'pick', title: 'Sélectionner', onclick: (e) => select(index, e.shiftKey ? e : { ctrlKey: true }) }),
     h('button', { type: 'button', className: 'art', style: `--hue:${hash(s.pack || s.name) % 360}`, title: `Ouvrir le pack ${s.pack}`, onclick: () => openPack(s.pack_id) },
       (s.pack || s.name).slice(0, 1).toUpperCase(), s.cover && coverImage(s.pack_id)),
@@ -614,10 +616,7 @@ function row(s, index) {
         await search();
         await loadCollections();
       }) }, ic('minus')),
-      s.editable && h('button', { title: 'Modifier les métadonnées', onclick: () => editSample(s) }, ic('edit')),
-      can('download') && (native
-        ? h('button', { title: 'Sauvegarder dans le dossier FL', onclick: guard(() => sendNative('save', targets(s))) }, ic('save'))
-        : h('a', { title: 'Télécharger', href: `/api/samples/${s.id}/download`, download: s.filename }, ic('download')))));
+      s.editable && h('button', { title: 'Modifier les métadonnées', onclick: () => editSample(s) }, ic('edit'))));
   s.el = el;
   s.star = star;
   el.addEventListener('click', (e) => { if (!e.target.closest('button,a,input')) select(index, e); });
@@ -632,19 +631,11 @@ function row(s, index) {
 }
 
 function draggableFile(el, s, list) {
-  el.addEventListener('mousedown', (e) => {
-    if (native && !e.target.closest('button,a,input,select')) guard(() => sendNative('prepare', list()))();
-  });
+  if (!native) return;
   el.addEventListener('dragstart', (e) => {
     list().forEach(noteRecent);
-    if (native) {
-      e.preventDefault();
-      guard(() => sendNative('drag', list()))();
-    } else {
-      const url = new URL(`/api/samples/${s.id}/download`, location.href).href;
-      e.dataTransfer.setData('DownloadURL', `application/octet-stream:${s.filename.replace(/:/g, '_')}:${url}`);
-      e.dataTransfer.setData('text/uri-list', url);
-    }
+    e.preventDefault();
+    guard(() => sendNative('drag', list()))();
   });
 }
 
@@ -691,15 +682,11 @@ async function toggleFavorite(s) {
 }
 
 /* ---------- application Windows ---------- */
-async function ticket(s) {
-  const cached = tickets.get(s.id);
-  if (cached && Date.now() - cached.at < 8 * 60e3) return cached.value;
-  const value = await api(`/api/samples/${s.id}/ticket`, 'POST');
-  tickets.set(s.id, { at: Date.now(), value });
-  return value;
-}
-async function sendNative(cmd, list) {
-  const files = await Promise.all(list.slice(0, 100).map(ticket));
+function sendNative(cmd, list) {
+  const files = list.slice(0, 100).map((s) => ({
+    id: s.id, size: s.size, ticket: '', filename: s.filename,
+    root: s.root, rel_path: s.rel_path, pack: s.pack,
+  }));
   window.ipc.postMessage(JSON.stringify({ cmd, files }));
 }
 window.LS_native = (m) => {
@@ -708,6 +695,9 @@ window.LS_native = (m) => {
     $('#local-library').textContent = m.library_dir || 'non lié';
     $('#save-dir').textContent = m.save_dir;
     $('#server-url').textContent = m.server_url;
+    if (!$('#cloud-share').value) {
+      try { $('#cloud-share').value = `\\\\${new URL(m.server_url).hostname}\\Samples`; } catch { /* adresse à corriger */ }
+    }
     $('#fl-state').textContent = m.fl_installed ? 'installé' : 'non installé';
     $('#fl-folder').textContent = m.fl_folder;
     $('#fl-status').textContent = m.fl_installed ? m.fl_status : '';
@@ -719,6 +709,9 @@ window.LS_native = (m) => {
   }
 };
 $$('[data-native]').forEach((b) => (b.onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: b.dataset.native }))));
+$('#mount-drive').onclick = () => window.ipc.postMessage(JSON.stringify({
+  cmd: 'mount_drive', path: $('#cloud-share').value.trim(), key: $('#cloud-letter').value,
+}));
 
 /* ---------- lecteur ---------- */
 const audio = Sounds.player($('#audio'));
@@ -796,7 +789,7 @@ function playSample(s, list, keep = true) {
   $('#art').style.setProperty('--hue', artHue(s));
   $('#art').classList.add('on');
   $('#art img')?.remove();
-  if (s.cover) $('#art').append(coverImage(s.pack_id));
+  if (s.cover) $('#art').append(coverImage(s.pack_id, '', true));
   $('#now').replaceChildren(h('b', {}, s.name), h('small', {}, [s.pack, s.key, s.bpm && `${fmtBpm(s.bpm)} BPM`].filter(Boolean).join(' · ')));
   if (midi) {
     scoreDeck.score = null;
@@ -810,7 +803,7 @@ function playSample(s, list, keep = true) {
   audio.play().catch((e) => { if (e.name !== 'AbortError') toast('Lecture impossible'); });
   drawPlayer();
   const at = list.findIndex((x) => x.id === s.id);
-  Sounds.prefetch([...list.slice(at + 1, at + 5), ...list.slice(Math.max(0, at - 1), Math.max(0, at))]);
+  Sounds.prefetch(list.slice(at + 1, at + 2));
 }
 // Voisin d'un son dans une liste, parmi ceux qui s'écoutent.
 function neighbour(d, list, accepts = playableFile) {
@@ -886,15 +879,20 @@ for (const d of [audio, scoreDeck]) {
     if (d === scoreDeck) drawPlayer();
   };
 }
-(function animate() {
-  if (current && !deck.paused && deck.duration) {
-    drawPlayer();
-    if (deck === audio && current.el && current.el.isConnected) drawWave(current.el.querySelector('canvas'), current.peaks, progress());
-  }
-  if (deck.duration) {
-    const t = fmtTime(deck.currentTime), d = fmtTime(deck.duration);
-    if ($('#time').textContent !== t) $('#time').textContent = t;
-    if ($('#length').textContent !== d) $('#length').textContent = d;
+let lastPlayerFrame = 0;
+(function animate(now = performance.now()) {
+  // Les formes d'onde n'ont pas besoin de 60 dessins par seconde pendant l'écoute.
+  if (now - lastPlayerFrame >= 33) {
+    lastPlayerFrame = now;
+    if (current && !deck.paused && deck.duration) {
+      drawPlayer();
+      if (deck === audio && current.el && current.el.isConnected) drawWave(current.el.querySelector('canvas'), current.peaks, progress());
+    }
+    if (deck.duration) {
+      const t = fmtTime(deck.currentTime), d = fmtTime(deck.duration);
+      if ($('#time').textContent !== t) $('#time').textContent = t;
+      if ($('#length').textContent !== d) $('#length').textContent = d;
+    }
   }
   requestAnimationFrame(animate);
 })();
@@ -932,9 +930,10 @@ $('#big-wave').onclick = (e) => {
   drawPlayer();
 };
 document.addEventListener('keydown', (e) => {
-  if (!me || $('#dialog').open || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select')) return;
+  if (!me || $('#dialog').open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input,textarea,select')) return;
   const k = e.key.toLowerCase();
   if (k === ' ') togglePlay();
+  else if (k === 'arrowright' && SEARCHING.includes(view)) playNext();
   else if (k === 'arrowdown' && view !== 'artists' && view !== 'packs') step(1);
   else if (k === 'arrowup' && view !== 'artists' && view !== 'packs') step(-1);
   else if (k === 'l') toggleLoop();
@@ -950,8 +949,8 @@ function dialog(title, fields, onOk, okLabel = 'Valider', cancelLabel = 'Annuler
   f.replaceChildren(h('h3', {}, title), ...fields,
     h('div', { className: 'row' },
       h('button', { type: 'button', onclick: () => d.close() }, cancelLabel),
-      h('button', { className: 'primary', value: 'ok' }, okLabel)));
-  f.onsubmit = guard(async (e) => { e.preventDefault(); await onOk(new FormData(f)); d.close(); });
+      onOk && h('button', { className: 'primary', value: 'ok' }, okLabel)));
+  f.onsubmit = onOk ? guard(async (e) => { e.preventDefault(); await onOk(new FormData(f)); d.close(); }) : (e) => e.preventDefault();
   d.showModal();
 }
 const field = (label, el) => h('label', {}, label, el);
@@ -978,11 +977,7 @@ async function details(s) {
     body.push(h('h4', {}, `Dans l'archive (${zip.total})`),
       h('ul', { className: 'entries' }, zip.entries.map((e) => h('li', {}, h('span', { title: e.name }, e.name), h('small', {}, fmtSize(e.size))))));
   }
-  dialog(s.name, body, async () => {
-    if (!can('download')) return toast('Téléchargement non autorisé pour ton compte');
-    if (native) return sendNative('save', [s]);
-    h('a', { href: `/api/samples/${s.id}/download`, download: s.filename }).click();
-  }, native ? 'Sauvegarder' : 'Télécharger', 'Fermer');
+  dialog(s.name, body, null, 'Valider', 'Fermer');
 }
 
 function editSample(s) {
@@ -1187,8 +1182,6 @@ async function loadFacets() {
 const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} Go` : `${(n / 1e6).toFixed(1)} Mo`);
 const packCover = (p) => h('div', { className: p.cover ? 'cover pic' : 'cover', style: `--hue:${hash(p.name) % 360}` },
   h('span', {}, p.name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()),
-  // La copie floutée remplit le cadre : la pochette reste entière devant.
-  p.cover && coverImage(p.id, 'back'),
   p.cover && coverImage(p.id));
 const packsByName = (a, b) => collator.compare(a.name, b.name);
 const PACK_SORTS = {
@@ -1198,8 +1191,12 @@ const PACK_SORTS = {
   size: (a, b) => b.size - a.size || packsByName(a, b),
   maker: (a, b) => !a.maker - !b.maker || collator.compare(a.maker || '', b.maker || '') || packsByName(a, b),
 };
-async function loadPacks() {
+async function loadPacks(force = true) {
+  // Un retour rapide à la vue Packs réutilise la liste déjà affichée.
+  if (!force && packsPage.userId === me.id && Date.now() - packsPage.loadedAt < FRESH) return;
   const packs = await api('/api/packs');
+  packsPage.loadedAt = Date.now();
+  packsPage.userId = me.id;
   // Rien de neuf : la page affichée et sa position restent telles quelles.
   const stamp = JSON.stringify([me.username, canZip(), packs]);
   if (stamp === packsPage.stamp) return;
@@ -2050,12 +2047,6 @@ if (uploadOnly) {
   $('#view-import h2').textContent = 'Envoyer sur LegaBrowser';
 }
 
-// La synchronisation de l'onglet FL tourne sans navigateur : elle reçoit sa propre session.
-async function linkDevice() {
-  const { token } = await api('/api/auth/device', 'POST');
-  window.ipc.postMessage(JSON.stringify({ cmd: 'device', token }));
-}
-
 /** La page choisie sur cet appareil, sinon celle que propose le service. */
 function startPage() {
   const page = PREFS.startChosen || PREFS.start !== 'home' || !service.start_page ? PREFS.start : service.start_page;
@@ -2075,16 +2066,20 @@ async function start() {
   guard(loadAvatars)();
   const note = $('select[data-f=key]');
   if (note.length === 1) NOTES.forEach((n) => note.add(new Option(n, n)));
-  if (native) guard(linkDevice)();
   if (uploadOnly) return showView('import');
   const initial = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
   if (!location.hash && treeFamily) initial.family = treeFamily;
-  await Promise.all([loadTree(), loadCollections(), loadSearches(), loadFacets()]);
+  const landing = location.hash ? (initial.favorite ? 'favorites' : initial.owner ? 'mine' : initial.recent ? 'recent' : 'explore') : startPage();
+  // L'accueil et les packs n'ont pas besoin des filtres pour apparaître.
+  // Les charger après leur affichage évite de retarder le premier écran.
+  if (landing !== 'home' && landing !== 'packs') await Promise.all([loadTree(), loadCollections(), loadSearches(), loadFacets()]);
   applyFilters(initial);
   trail.list = [];
   trail.at = -1;
-  if (location.hash) showView(initial.favorite ? 'favorites' : initial.owner ? 'mine' : initial.recent ? 'recent' : 'explore', true);
-  else showView(startPage());
+  showView(landing, Boolean(location.hash));
+  if (landing === 'home' || landing === 'packs') {
+    Promise.all([loadTree(), loadCollections(), loadSearches(), loadFacets()]).catch((e) => toast(e.message));
+  }
   watchScan();
 }
 // L'accueil vient d'un script chargé après celui-ci.

@@ -255,16 +255,9 @@ void LegaEditor::handle (const juce::String& message)
     }
     const auto files = lega::parseFiles (json["files"]);
     const auto current = config;
-    auto* cancel = &closing;
-
     if (cmd == "prepare")
     {
-        inBackground ([current, files, cancel]() -> std::function<void (LegaEditor&)>
-        {
-            for (const auto& f : files)
-                lega::prefetch (current, f, *cancel);
-            return {};
-        });
+        // Le plugin lit le cloud dans sa WebView sans télécharger les fichiers pour FL.
     }
     else if (cmd == "drag" && ! files.isEmpty())
     {
@@ -279,23 +272,11 @@ void LegaEditor::handle (const juce::String& message)
             return;
         }
 
-        inBackground ([current, files, cancel]() -> std::function<void (LegaEditor&)>
-        {
-            juce::StringArray fetched;
-            for (const auto& f : files)
-                fetched.add (lega::fetch (current, f, *cancel).getFullPathName());
-            return [fetched] (LegaEditor& editor) { editor.startDrag (fetched); };
-        });
+        toast ("FL Studio demande un chemin de fichier. Aucun sample cloud n'est copié sur ce PC.");
     }
     else if (cmd == "save")
     {
-        inBackground ([current, files, cancel]() -> std::function<void (LegaEditor&)>
-        {
-            for (const auto& f : files)
-                lega::save (current, f, *cancel);
-            const auto done = juce::String (files.size()) + " fichier(s) dans " + current.save.getFullPathName();
-            return [done] (LegaEditor& editor) { editor.toast (done); };
-        });
+        toast ("Copie locale désactivée en mode cloud");
     }
     else if (cmd == "config")
     {

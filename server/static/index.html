@@ -33,7 +33,7 @@
     <div class="search" id="global-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Rechercher…   kick · key:Am · bpm:120-130" title='Syntaxe : key:Am  bpm:120-130  pack:trap  tag:dark  -vocal  "dark pad"' autocomplete="off"><kbd>Ctrl K</kbd></div>
     <div class="top-end">
       <span id="scan-status"></span>
-      <div class="who"><span id="who"></span><button class="mini" id="logout">Quitter</button></div>
+      <div class="who"><span id="who"></span><button class="mini" id="logout">Se déconnecter</button><button class="mini" id="quit-app" hidden>Quitter l’app</button></div>
     </div>
   </header>
 
@@ -389,15 +389,16 @@
       <p id="shell-hint" class="dim" hidden>Raccourci global, zone de notification et mini lecteur sont dans l’application Windows à jour.</p>
       <div class="panel" id="native-panel" hidden>
         <h3>Application Windows</h3>
-        <p>Dossier des samples vu depuis ce PC : relié tout seul quand le serveur tourne ici, à choisir à la main pour un serveur distant. Le glisser-déposer utilise alors les fichiers d'origine.</p>
-        <div class="row"><code id="local-library"></code><button data-native="link_library">Lier le dossier principal</button></div>
-        <p>Dossier de sauvegarde, à ajouter au Browser de FL Studio :</p>
-        <div class="row"><code id="save-dir"></code><button data-native="choose_save">Changer</button><button data-native="open_save">Ouvrir</button></div>
+        <p>Les samples restent sur le serveur. FL Studio peut utiliser un dossier réseau déjà accessible depuis Windows, sans synchronisation locale.</p>
+        <div class="row"><code id="local-library"></code><button data-native="link_library">Lier un dossier réseau</button></div>
+        <div class="row" id="cloud-mount"><input id="cloud-share" placeholder="\\10.242.0.1\Samples" aria-label="Partage SMB du serveur" autocomplete="off"><select id="cloud-letter" aria-label="Lettre du disque"><option value="S">S:</option><option value="L">L:</option><option value="X">X:</option><option value="Z">Z:</option></select><button id="mount-drive" type="button">Installer le disque</button></div>
+        <p class="dim">Le partage doit déjà exister sur le même serveur. Le montage exige le chiffrement SMB 3 et utilise les identifiants Windows ; aucun mot de passe n'est enregistré par LegaBrowser.</p>
+        <code id="save-dir" hidden></code>
         <p>Serveur : <code id="server-url"></code> <button data-native="change_server">Changer de serveur</button></p>
         <h3>Onglet LegaBrowser dans FL Studio : <span id="fl-state"></span></h3>
-        <p>Les fichiers importés, tes favoris et les collections arrivent tout seuls dans cet onglet. Ce qui est enregistré dans son dossier « À envoyer » part sur le serveur. Rien n'est supprimé de ce PC.</p>
-        <div class="row"><code id="fl-folder"></code><button data-native="open_outbox">Ouvrir « À envoyer »</button></div>
-        <div class="row"><button class="primary" data-native="install_fl">Installer / réparer l'onglet</button><button data-native="remove_fl">Retirer</button></div>
+        <p>L’ancien onglet ne peut pas afficher une bibliothèque HTTP sans partage réseau. Les copies locales existantes ne sont pas supprimées automatiquement.</p>
+        <div class="row"><code id="fl-folder"></code></div>
+        <div class="row"><button class="primary" data-native="install_fl">Ajouter le disque à FL Studio</button><button data-native="remove_fl">Retirer l’ancien onglet</button></div>
         <p id="fl-status"></p>
       </div>
       <div class="panel">
@@ -432,8 +433,8 @@
 
   <footer id="player">
     <button id="prev" title="Précédent"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M18 19 9 12l9-7z"/><path d="M6 5v14" class="stroke"/></svg></button>
-    <button id="play" title="Lecture (Espace)"><svg viewBox="0 0 24 24" class="fill i-play" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><svg viewBox="0 0 24 24" class="fill i-pause" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg></button>
-    <button id="next" title="Suivant"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="m6 5 9 7-9 7z"/><path d="M18 5v14" class="stroke"/></svg></button>
+    <button id="play" title="Lecture / pause (Espace)"><svg viewBox="0 0 24 24" class="fill i-play" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><svg viewBox="0 0 24 24" class="fill i-pause" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg></button>
+    <button id="next" title="Sample suivant depuis le début (→)"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="m6 5 9 7-9 7z"/><path d="M18 5v14" class="stroke"/></svg></button>
     <button id="loop" title="Boucle (L)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></button>
     <button id="auto" type="button" title="Enchaînement : le son suivant démarre quand celui-ci est fini (A)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h11M3 12h8M3 18h8"/><path d="m15 11 6 4.5-6 4.5z"/></svg>Auto</button>
     <div id="art"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div><div id="now"><b>Aucun sample</b><small>Double-clic sur un sample pour l'écouter</small></div>
