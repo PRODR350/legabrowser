@@ -9,7 +9,7 @@ use crate::policy::{audit, Origin};
 use crate::scan::{self, Found};
 use crate::layout::{self, Root};
 use crate::{covers, formats, meta, storage, unpack, App, Shared};
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
@@ -492,10 +492,22 @@ fn foreign(app: &Shared) -> Res<Vec<Foreign>> {
         .collect())
 }
 
-pub async fn foreign_preview(State(app): State<Shared>, _: Admin) -> Res<Json<Value>> {
+#[derive(Default, Deserialize)]
+pub struct ForeignFilter {
+    #[serde(default)]
+    software: String,
+}
+
+fn ableton_project(file: &Foreign) -> bool {
+    let path = if file.inside.is_empty() { &file.rel } else { &file.inside };
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("als"))
+}
+
+pub async fn foreign_preview(State(app): State<Shared>, _: Admin, Query(filter): Query<ForeignFilter>) -> Res<Json<Value>> {
     let found = tokio::task::spawn_blocking(move || foreign(&app)).await??;
     let rows: Vec<Value> = found
         .iter()
+        .filter(|f| filter.software != "ableton" || ableton_project(f))
         .map(|f| {
             let path = f.rel.split_once('/').filter(|_| f.root == "up").map_or(f.rel.as_str(), |x| x.1);
             json!({ "id": f.id, "pack": f.pack, "owner": f.owner, "path": path, "size": f.size, "inside": f.inside })
@@ -659,6 +671,20 @@ fn raise(app: &Shared, pack: &Compilation, root_of: &Root) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ableton_cleanup_only_selects_sets_and_archives_of_sets() {
+        let file = |rel: &str, inside: &str| Foreign {
+            id: 1, pack_id: 1, pack: String::new(), owner: String::new(), root: "lib".into(),
+            rel: rel.into(), size: 0, inside: inside.into(),
+        };
+        assert!(ableton_project(&file("Set.als", "")));
+        assert!(ableton_project(&file("Set.zip", "Set/Set.als")));
+        assert!(!ableton_project(&file("Pack.alp", "")));
+        assert!(!ableton_project(&file("Clips.alc", "")));
+        assert!(!ableton_project(&file("Song.flp", "")));
+        assert!(!ableton_project(&file("Other.zip", "Song.rpp")));
+    }
 
     #[test]
     fn an_import_with_remaining_files_keeps_its_directory() {

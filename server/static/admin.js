@@ -226,10 +226,12 @@
   // La liste exacte d'abord ; l'effacement ne suit que la confirmation.
   function foreignProjects() {
     const list = h('div', { style: 'margin-top:8px' });
-    const search = async () => {
+    let mode = '';
+    const search = async (software = mode) => {
+      mode = software;
       list.replaceChildren(h('p', { className: 'dim' }, 'Recherche…'));
-      const found = await api('/api/admin/foreign-projects').catch((e) => { list.replaceChildren(); throw e; });
-      if (!found.length) return list.replaceChildren(h('p', {}, 'Aucun projet d’un autre logiciel.'));
+      const found = await api(`/api/admin/foreign-projects${mode ? `?software=${mode}` : ''}`).catch((e) => { list.replaceChildren(); throw e; });
+      if (!found.length) return list.replaceChildren(h('p', {}, mode ? 'Aucun projet Ableton .als.' : 'Aucun projet d’un autre logiciel.'));
       const chosen = new Set(found.map((f) => f.id));
       const weight = () => found.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.size, 0);
       const remove = button('', async () => {
@@ -259,7 +261,8 @@
     };
     return panel('Projets d’autres logiciels',
       h('p', {}, 'Cherche les projets Ableton, Cubase, Reaper, Pro Tools, Studio One, Bitwig, Reason ou Maschine, et les ZIP ou RAR qui n’emballent qu’un tel projet. Les projets FL Studio, leurs ZIP et les sons rangés à côté restent. Rien n’est effacé avant ta confirmation.'),
-      h('div', { className: 'row' }, button('Chercher', search)), list);
+      h('div', { className: 'row' }, button('Chercher tous les projets', () => search('')),
+        button('Chercher les projets Ableton .als', () => search('ableton'))), list);
   }
 
   async function overview() {

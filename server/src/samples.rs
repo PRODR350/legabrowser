@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue};
 use axum::response::Response;
 use axum::Json;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use std::path::PathBuf;
 use tower::ServiceExt;
@@ -44,6 +44,18 @@ pub async fn serve(path: PathBuf, req: Request) -> Res<Response> {
 fn locate(app: &Shared, user: &User, id: i64) -> Res<(PathBuf, search::Sample)> {
     let s = search::one(&app.db.lock().unwrap(), user, id)?;
     Ok((storage::file_path(app, &s.root, &s.rel_path), s))
+}
+
+/// Une écoute n'a besoin ni de la forme d'onde, ni des tags et autres métadonnées
+/// de la fiche complète. La visibilité est vérifiée dans la même requête.
+fn audio_file(app: &Shared, user: &User, id: i64) -> Res<(PathBuf, i64, i64)> {
+    let (root, rel, size, playable): (String, String, i64, i64) = app.db.lock().unwrap().query_row(
+        "SELECT s.root,s.rel_path,s.size,s.playable FROM samples s JOIN packs p ON p.id=s.pack_id
+         WHERE s.id=?1 AND s.family='audio' AND (p.visibility='shared' OR p.owner_id=?2 OR ?3)",
+        params![id, user.id, user.is_admin],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).optional()?.ok_or_else(not_found)?;
+    Ok((storage::file_path(app, &root, &rel), size, playable))
 }
 
 #[derive(Deserialize)]
@@ -88,21 +100,16 @@ pub async fn audio(
     Query(q): Query<AudioQuery>,
     req: Request,
 ) -> Res<Response> {
-    let (mut path, s) = locate(&app, &user, id)?;
-    // Seul l'audio s'affiche dans la page ; le reste ne sort qu'en téléchargement.
-    if s.family != "audio" {
-        return Err(not_found());
-    }
+    let (mut path, size, state) = audio_file(&app, &user, id)?;
     if !path.is_file() {
         app.db.lock().unwrap().execute("UPDATE samples SET missing=1 WHERE id=?1", [id])?;
         return Err(not_found());
     }
-    let state = playable(&app, id)?;
     if q.repair.is_some() && state == 0 {
-        path = copy_of(&app, id, s.size, path).await?;
+        path = copy_of(&app, id, size, path).await?;
         app.db.lock().unwrap().execute("UPDATE samples SET playable=1 WHERE id=?1", [id])?;
     } else if state == 2 || (q.preview.is_some() && (state == 1 || analyze::needs_conversion(&path))) {
-        path = copy_of(&app, id, s.size, path).await?;
+        path = copy_of(&app, id, size, path).await?;
     }
     let mut r = serve(path, req).await?;
     if q.v.is_some() && r.status().is_success() {
@@ -293,4 +300,35 @@ pub async fn unfavorite(State(app): State<Shared>, user: User, Path(id): Path<i6
         .unwrap()
         .execute("DELETE FROM favorites WHERE user_id=?1 AND sample_id=?2", params![user.id, id])?;
     Ok(Json(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{App, Config};
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+
+    #[test]
+    fn audio_lookup_respects_pack_visibility_and_file_family() {
+        let c = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        c.execute_batch(
+            "INSERT INTO users(id,username,pass_hash,created_at) VALUES(1,'owner','x',0),(2,'visitor','x',0);
+             INSERT INTO packs(id,source,name,owner_id,visibility,created_at) VALUES(1,'lib','Private',1,'private',0);
+             INSERT INTO samples(id,pack_id,root,rel_path,folder,filename,name,ext,size,mtime,added_at,family)
+               VALUES(1,1,'lib','Private/kick.wav','Private','kick.wav','kick','wav',123,0,0,'audio'),
+                     (2,1,'lib','Private/song.flp','Private','song.flp','song','flp',456,0,0,'project');",
+        ).unwrap();
+        let app = Arc::new(App::new(Config {
+            library_dir: PathBuf::from("library"), data_dir: PathBuf::from("data"),
+            allow_registration: false, secure_cookie: false, max_upload: 0, ignore_ip_rules: false,
+        }, c));
+        let owner = User { id: 1, username: "owner".into(), ..Default::default() };
+        let visitor = User { id: 2, username: "visitor".into(), ..Default::default() };
+        assert_eq!(audio_file(&app, &visitor, 1).err().unwrap().0, StatusCode::NOT_FOUND);
+        assert_eq!(audio_file(&app, &owner, 2).err().unwrap().0, StatusCode::NOT_FOUND);
+        let (path, size, state) = audio_file(&app, &owner, 1).unwrap_or_else(|e| panic!("{}", e.1));
+        assert_eq!(path, PathBuf::from("library/Private/kick.wav"));
+        assert_eq!((size, state), (123, 0));
+    }
 }

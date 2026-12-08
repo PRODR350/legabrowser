@@ -7,7 +7,7 @@ use crate::search::{self, Sql};
 use crate::Shared;
 use axum::extract::State;
 use axum::Json;
-use rusqlite::{params, Connection};
+use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -150,23 +150,12 @@ pub struct Project {
     mtime: i64,
 }
 
-fn all(c: &Connection, user: &User) -> rusqlite::Result<Vec<Project>> {
-    let mut sql = Sql::visible(user);
-    sql.clauses.push("s.family='project'".into());
-    let samples = search::fetch(c, user, sql, "s.name COLLATE NOCASE, s.id", 5000, 0)?;
-    let mut extra: HashMap<i64, (String, String, String, i64)> = c
-        .prepare(
-            "SELECT s.id,s.artist,IFNULL(m.artist,''),IFNULL(m.state,''),s.mtime
-             FROM samples s LEFT JOIN project_meta m ON m.sample_id=s.id WHERE s.family='project'",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?
-        .collect::<Result<_, _>>()?;
-    let accounts = accounts(c)?;
-    Ok(samples
+fn projects(samples: Vec<search::Sample>, mut extra: HashMap<i64, (String, String, String, i64)>, accounts: &[String]) -> Vec<Project> {
+    samples
         .into_iter()
         .map(|sample| {
             let (file, manual, chosen, mtime) = extra.remove(&sample.id).unwrap_or_default();
-            let (artist, artist_src) = artist_of(&accounts, &sample, &manual, &file);
+            let (artist, artist_src) = artist_of(accounts, &sample, &manual, &file);
             let (state, state_src) = if !chosen.is_empty() {
                 (chosen, "manual")
             } else {
@@ -177,17 +166,63 @@ fn all(c: &Connection, user: &User) -> rusqlite::Result<Vec<Project>> {
             };
             Project { sample, artist, artist_src, state, state_src, mtime }
         })
-        .collect())
+        .collect()
+}
+
+fn all(c: &Connection, user: &User) -> rusqlite::Result<Vec<Project>> {
+    let mut sql = Sql::visible(user);
+    sql.clauses.push("s.family='project'".into());
+    let samples = search::fetch(c, user, sql, "s.name COLLATE NOCASE, s.id", 5000, 0)?;
+    let extra: HashMap<i64, (String, String, String, i64)> = c
+        .prepare(
+            "SELECT s.id,s.artist,IFNULL(m.artist,''),IFNULL(m.state,''),s.mtime
+             FROM samples s LEFT JOIN project_meta m ON m.sample_id=s.id WHERE s.family='project'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?
+        .collect::<Result<_, _>>()?;
+    let accounts = accounts(c)?;
+    Ok(projects(samples, extra, &accounts))
 }
 
 /// Les projets demandés, dans cet ordre, et le nombre de projets en cours.
 pub fn recent(c: &Connection, user: &User, ids: &[i64]) -> rusqlite::Result<(Vec<Project>, usize)> {
-    let mut found = all(c, user)?;
-    let wip = found.iter().filter(|p| p.state == "wip").count();
-    let picked = ids
-        .iter()
-        .filter_map(|id| found.iter().position(|p| p.sample.id == *id).map(|i| found.swap_remove(i)))
-        .collect();
+    // L'accueil n'affiche que quelques projets. Compter les WIP avec des chemins courts
+    // évite de charger toutes les fiches, leurs tags et leurs formes d'onde à chaque visite.
+    let mut statement = c.prepare(
+        "SELECT s.root,p.name,s.rel_path,IFNULL(m.state,'')
+         FROM samples s JOIN packs p ON p.id=s.pack_id
+         LEFT JOIN project_meta m ON m.sample_id=s.id
+         WHERE s.family='project' AND (p.visibility='shared' OR p.owner_id=?1 OR ?2)",
+    )?;
+    let states = statement.query_map(params![user.id, user.is_admin], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+    })?;
+    let mut wip = 0;
+    for row in states {
+        let (root, pack, rel, manual) = row?;
+        if (manual.is_empty() && folder_state(&root, &pack, &rel) == Some("wip")) || manual == "wip" {
+            wip += 1;
+        }
+    }
+    if ids.is_empty() {
+        return Ok((Vec::new(), wip));
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let mut sql = Sql::visible(user);
+    sql.clauses.push("s.family='project'".into());
+    sql.clauses.push(format!("s.id IN ({placeholders})"));
+    sql.params.extend(ids.iter().copied().map(Into::into));
+    let samples = search::fetch(c, user, sql, "s.id", ids.len() as i64, 0)?;
+    let extra: HashMap<i64, (String, String, String, i64)> = c.prepare(&format!(
+        "SELECT s.id,s.artist,IFNULL(m.artist,''),IFNULL(m.state,''),s.mtime
+         FROM samples s LEFT JOIN project_meta m ON m.sample_id=s.id WHERE s.id IN ({placeholders})"
+    ))?
+    .query_map(params_from_iter(ids.iter()), |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?
+    .collect::<Result<_, _>>()?;
+    let accounts = accounts(c)?;
+    let mut by_id: HashMap<i64, Project> = projects(samples, extra, &accounts)
+        .into_iter().map(|p| (p.sample.id, p)).collect();
+    let picked = ids.iter().filter_map(|id| by_id.remove(id)).collect();
     Ok((picked, wip))
 }
 

@@ -70,7 +70,17 @@ pub async fn compress_json(req: Request, next: Next) -> Response {
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     parts.headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
-    Response::from_parts(parts, Body::from(gzip(&bytes, Compression::fast())))
+    // Une grande liste (samples, packs…) ne doit pas immobiliser le worker Tokio
+    // qui sert aussi les requêtes d'écoute et l'interface.
+    let packed = if bytes.len() >= 64 * 1024 {
+        match tokio::task::spawn_blocking(move || gzip(&bytes, Compression::fast())).await {
+            Ok(packed) => packed,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else {
+        gzip(&bytes, Compression::fast())
+    };
+    Response::from_parts(parts, Body::from(packed))
 }
 
 #[cfg(test)]
