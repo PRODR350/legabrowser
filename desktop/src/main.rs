@@ -516,7 +516,25 @@ fn main() -> anyhow::Result<()> {
             Event::UserEvent(UserEvent::Ipc(msg)) => match msg.cmd.as_str() {
                 "mount_drive" => {
                     let (server, share, letter) = (config.server_url.clone(), msg.path, msg.key);
-                    in_background(&proxy, move || drive::mount(&server, &share, &letter).map(|p| Some(UserEvent::Mounted(p))));
+                    match drive::validate(&server, &share, &letter) {
+                        Ok((remote, drive, library)) => {
+                            let description = format!(
+                                "Monter {remote} sur {drive} et utiliser {library_display} comme bibliothèque ?\n\nWindows utilisera les identifiants du partage indiqué.",
+                                library_display = library.display()
+                            );
+                            if rfd::MessageDialog::new()
+                                .set_parent(&window)
+                                .set_title("Installer le disque du serveur")
+                                .set_description(&description)
+                                .set_level(rfd::MessageLevel::Warning)
+                                .set_buttons(rfd::MessageButtons::YesNo)
+                                .show() == rfd::MessageDialogResult::Yes
+                            {
+                                in_background(&proxy, move || drive::mount(&server, &share, &letter).map(|p| Some(UserEvent::Mounted(p))));
+                            }
+                        }
+                        Err(e) => { let _ = proxy.send_event(UserEvent::Toast(e.to_string())); }
+                    }
                 }
                 "prepare" => {}
                 "drag" if !msg.files.is_empty() => {

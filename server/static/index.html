@@ -392,7 +392,7 @@
         <p>Les samples restent sur le serveur. FL Studio peut utiliser un dossier réseau déjà accessible depuis Windows, sans synchronisation locale.</p>
         <div class="row"><code id="local-library"></code><button data-native="link_library">Lier un dossier réseau</button></div>
         <div class="row" id="cloud-mount"><input id="cloud-share" placeholder="\\10.242.0.1\Samples" aria-label="Partage SMB du serveur" autocomplete="off"><select id="cloud-letter" aria-label="Lettre du disque"><option value="S">S:</option><option value="L">L:</option><option value="X">X:</option><option value="Z">Z:</option></select><button id="mount-drive" type="button">Installer le disque</button></div>
-        <p class="dim">Le partage doit déjà exister sur le même serveur. Le montage exige le chiffrement SMB 3 et utilise les identifiants Windows ; aucun mot de passe n'est enregistré par LegaBrowser.</p>
+        <p class="dim">Indique le chemin SMB exact du dossier Samples, éventuellement dans un sous-dossier d’un partage ZimaOS. Le montage demande confirmation, exige le chiffrement SMB 3 et utilise les identifiants Windows ; aucun mot de passe n'est enregistré par LegaBrowser.</p>
         <code id="save-dir" hidden></code>
         <p>Serveur : <code id="server-url"></code> <button data-native="change_server">Changer de serveur</button></p>
         <h3>Onglet LegaBrowser dans FL Studio : <span id="fl-state"></span></h3>

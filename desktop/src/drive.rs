@@ -5,28 +5,32 @@ use anyhow::{ensure, Result};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-pub fn validate(server: &str, share: &str, letter: &str) -> Result<(String, String)> {
-    let origin = files::origin(server).ok_or_else(|| anyhow::anyhow!("Adresse du serveur invalide"))?;
-    let authority = origin.split_once("://").unwrap().1;
-    let host = authority.split(':').next().unwrap_or("");
-    ensure!(!host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')),
-        "Utilise le nom DNS ou l'adresse IPv4 du serveur");
+pub fn validate(server: &str, share: &str, letter: &str) -> Result<(String, String, PathBuf)> {
+    ensure!(files::origin(server).is_some(), "Adresse du serveur invalide");
     let parts: Vec<_> = share.strip_prefix(r"\\").unwrap_or("").split('\\').collect();
-    ensure!(parts.len() == 2 && parts[0].eq_ignore_ascii_case(host),
-        "Le partage SMB doit être sur le même serveur que LegaBrowser");
+    let host = parts.first().copied().unwrap_or("");
+    ensure!(parts.len() >= 2 && host.len() >= 2 && host != ".."
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')),
+        "Utilise le nom DNS ou l'adresse IPv4 du partage SMB");
     ensure!(parts[1].len() >= 2 && parts[1] != ".."
         && parts[1].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')),
         "Nom du partage SMB invalide");
     let drive = letter.trim_end_matches(':').to_ascii_uppercase();
     ensure!(drive.len() == 1 && drive.as_bytes()[0].is_ascii_uppercase() && !matches!(drive.as_str(), "A" | "B" | "C"),
         "Choisis une lettre de disque entre D et Z");
-    Ok((format!(r"\\{}\{}", parts[0], parts[1]), format!("{drive}:")))
+    let drive = format!("{drive}:");
+    let mut library = PathBuf::from(format!("{drive}\\"));
+    for part in &parts[2..] {
+        ensure!(files::component(part).is_ok_and(|clean| clean == *part), "Sous-dossier SMB invalide");
+        library.push(part);
+    }
+    Ok((format!(r"\\{}\{}", host, parts[1]), drive, library))
 }
 
 #[cfg(windows)]
 pub fn mount(server: &str, share: &str, letter: &str) -> Result<PathBuf> {
     use std::os::windows::process::CommandExt;
-    let (remote, drive) = validate(server, share, letter)?;
+    let (remote, drive, library) = validate(server, share, letter)?;
     let root = PathBuf::from(format!("{drive}\\"));
     ensure!(!root.exists(), "Cette lettre de disque est déjà utilisée");
     // Aucun mot de passe n'est demandé ni stocké par l'application. Windows
@@ -42,8 +46,8 @@ pub fn mount(server: &str, share: &str, letter: &str) -> Result<PathBuf> {
     ensure!(output.status.success(),
         "Montage impossible : partage inaccessible ou chiffrement SMB 3 indisponible (code {}). Vérifie le partage et les identifiants Windows.",
         output.status.code().unwrap_or(-1));
-    ensure!(root.is_dir(), "Le disque a été monté mais son dossier est inaccessible");
-    Ok(root)
+    ensure!(library.is_dir(), "Le disque a été monté mais le dossier des samples est inaccessible");
+    Ok(library)
 }
 
 #[cfg(not(windows))]
@@ -56,13 +60,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_share_on_the_configured_server_is_accepted() {
+    fn share_paths_are_validated_without_assuming_the_http_host() {
         assert_eq!(validate("http://10.242.0.1:8787", r"\\10.242.0.1\Samples", "s").unwrap(),
-            (r"\\10.242.0.1\Samples".into(), "S:".into()));
-        for path in [r"\\other\Samples", r"\\10.242.0.1\C$", r"\\10.242.0.1\Samples\nested", r"\\10.242.0.1\.."] {
+            (r"\\10.242.0.1\Samples".into(), "S:".into(), PathBuf::from(r"S:\")));
+        assert_eq!(validate("http://10.242.0.1:8787", r"\\zimaos\DATA\Media\Samples", "L").unwrap(),
+            (r"\\zimaos\DATA".into(), "L:".into(), PathBuf::from(r"L:\Media\Samples")));
+        for path in [r"\\10.242.0.1\C$", r"\\10.242.0.1\..", r"\\10.242.0.1\Samples\..", r"\\bad';evil\Samples"] {
             assert!(validate("http://10.242.0.1:8787", path, "S").is_err(), "{path}");
         }
         assert!(validate("http://10.242.0.1:8787", r"\\10.242.0.1\Samples", "C").is_err());
-        assert!(validate("http://bad';evil:8787", r"\\bad';evil\Samples", "S").is_err());
+        assert!(validate("ftp://zimaos", r"\\zimaos\Samples", "S").is_err());
     }
 }
