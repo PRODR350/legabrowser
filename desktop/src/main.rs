@@ -492,9 +492,9 @@ fn main() -> anyhow::Result<()> {
             Event::UserEvent(UserEvent::Mounted(root)) => {
                 config.library_dir = Some(root.clone());
                 if let Err(e) = config.store().and_then(|()| fl::refresh(&config)) {
-                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Disque monté, réglage non enregistré : {e}") }));
+                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Dossier trouvé, réglage non enregistré : {e}") }));
                 } else {
-                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Disque du serveur prêt : {}", root.display()) }));
+                    notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Dossier des samples prêt : {}", root.display()) }));
                 }
                 notify(&webview, config_message(&config));
                 let _ = std::process::Command::new("explorer").arg(root).spawn();
@@ -514,6 +514,27 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Event::UserEvent(UserEvent::Ipc(msg)) => match msg.cmd.as_str() {
+                "use_library" => {
+                    match drive::existing_path(&msg.path) {
+                        Ok(path) => {
+                            let description = format!(
+                                "Utiliser {} comme dossier des samples du serveur ?\n\nLegaBrowser ne copie aucun sample sur ce PC.",
+                                path.display()
+                            );
+                            if rfd::MessageDialog::new()
+                                .set_parent(&window)
+                                .set_title("Utiliser un disque existant")
+                                .set_description(&description)
+                                .set_buttons(rfd::MessageButtons::YesNo)
+                                .show() == rfd::MessageDialogResult::Yes
+                            {
+                                let path = path.to_string_lossy().into_owned();
+                                in_background(&proxy, move || drive::existing(&path).map(|p| Some(UserEvent::Mounted(p))));
+                            }
+                        }
+                        Err(e) => { let _ = proxy.send_event(UserEvent::Toast(e.to_string())); }
+                    }
+                }
                 "mount_drive" => {
                     let (server, share, letter) = (config.server_url.clone(), msg.path, msg.key);
                     match drive::validate(&server, &share, &letter) {

@@ -8,6 +8,7 @@ use axum::Json;
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, Row};
 use std::collections::HashMap;
+use std::path::{Component, Path as FsPath};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Default)]
@@ -55,6 +56,10 @@ pub struct Sample {
     pub owner: Option<String>,
     pub root: String,
     pub rel_path: String,
+    /// Chemin sous la bibliothèque partagée, utilisable sur un disque réseau Windows.
+    pub disk_rel_path: Option<String>,
+    #[serde(skip)]
+    pub pack_dir: String,
     pub folder: String,
     pub ext: String,
     pub size: i64,
@@ -92,7 +97,7 @@ const FROM: &str = "FROM samples s JOIN packs p ON p.id=s.pack_id LEFT JOIN user
 const COLUMNS: &str = "s.id,s.name,s.filename,p.id,p.name,u.username,s.root,s.rel_path,s.folder,s.ext,
     s.size,s.duration,s.sample_rate,s.channels,s.bit_depth,s.bpm,s.bpm_src,s.key_note,s.key_mode,
     s.key_src,s.kind,s.category,s.tags,s.peaks,s.status,s.downloads,p.owner_id,s.family,s.plugins,s.info,p.cover<>'',
-    CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END,s.mtime";
+    CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END,s.mtime,p.dir";
 
 /// Genres d'un fichier séparés par de simples virgules ; plusieurs si on les a saisis ainsi.
 const GENRE: &str = "REPLACE(CASE WHEN p.genre<>'' THEN p.genre ELSE s.genre END,', ',',')";
@@ -347,6 +352,8 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         owner: r.get(5)?,
         root: r.get(6)?,
         rel_path: r.get(7)?,
+        disk_rel_path: None,
+        pack_dir: r.get(33)?,
         folder: r.get(8)?,
         ext: r.get(9)?,
         size: r.get(10)?,
@@ -369,12 +376,32 @@ fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
         cover: r.get(30)?,
         genre: r.get(31)?,
         copies: 1,
-        favorite: r.get(33)?,
+        favorite: r.get(34)?,
         editable: user.may_edit(owner_id),
         family: r.get(27)?,
         plugins: list(&r.get::<_, String>(28)?),
         info: r.get(29)?,
     })
+}
+
+fn shared_relative_path(root: &str, rel: &str, pack_dir: &str, library: &FsPath) -> Option<String> {
+    let path = if root == "lib" {
+        FsPath::new(rel).to_path_buf()
+    } else if root == "up" {
+        let (_, inside) = rel.split_once('/')?;
+        FsPath::new(pack_dir).strip_prefix(library).ok()?.join(inside)
+    } else {
+        return None;
+    };
+    let parts: Option<Vec<_>> = path.components().map(|part| match part {
+        Component::Normal(name) => name.to_str().filter(|s| !s.is_empty() && *s != "." && *s != ".."),
+        _ => None,
+    }).collect();
+    Some(parts?.join("/"))
+}
+
+fn add_shared_path(sample: &mut Sample, library: &FsPath) {
+    sample.disk_rel_path = shared_relative_path(&sample.root, &sample.rel_path, &sample.pack_dir, library);
 }
 
 pub fn fetch(c: &Connection, user: &User, mut sql: Sql, order: &str, limit: i64, offset: i64) -> rusqlite::Result<Vec<Sample>> {
@@ -450,6 +477,7 @@ fn twins(c: &Connection, user: &User, sql: &Sql, selective: bool) -> rusqlite::R
 }
 
 pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filter>) -> Res<Json<serde_json::Value>> {
+    let library = app.library_dir();
     let mut sql = build(&user, &f);
     sql.add(SHOWN, []);
     let dir = if f.dir == "desc" { "DESC" } else { "ASC" };
@@ -495,13 +523,17 @@ pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filte
     let mut items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
     for item in &mut items {
         item.copies = copies.get(&item.id).copied().unwrap_or(1);
+        add_shared_path(item, &library);
     }
     Ok(Json(serde_json::json!({ "total": total, "items": items })))
 }
 
 pub async fn get_one(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<Sample>> {
+    let library = app.library_dir();
     let c = app.db.lock().unwrap();
-    Ok(Json(one(&c, &user, id)?))
+    let mut sample = one(&c, &user, id)?;
+    add_shared_path(&mut sample, &library);
+    Ok(Json(sample))
 }
 
 /// Valeurs d'une colonne avec leur effectif, par ordre alphabétique.
@@ -600,9 +632,21 @@ pub async fn folders(State(app): State<Shared>, user: User, Query(q): Query<Fold
 
 #[cfg(test)]
 mod tests {
-    use super::{build, fetch, twins, Filter, Sql};
+    use super::{build, fetch, shared_relative_path, twins, Filter, Sql};
     use crate::{auth::User, db};
     use std::path::Path;
+
+    #[test]
+    fn imported_sample_uses_its_real_path_on_the_shared_disk() {
+        let library = std::env::temp_dir().join("SamplePacks");
+        let imported = library.join("Neon Kit");
+        let outside = std::env::temp_dir().join("other-store");
+        assert_eq!(shared_relative_path("up", "42/Kicks/Kick.wav", imported.to_str().unwrap(), &library),
+            Some("Neon Kit/Kicks/Kick.wav".into()));
+        assert_eq!(shared_relative_path("lib", "Drums/Kick.wav", "", &library), Some("Drums/Kick.wav".into()));
+        assert_eq!(shared_relative_path("up", "42/Kick.wav", outside.to_str().unwrap(), &library), None);
+        assert_eq!(shared_relative_path("up", "42/../secret.wav", imported.to_str().unwrap(), &library), None);
+    }
 
     #[test]
     fn indexed_search_tracks_sample_pack_and_owner_edits() {

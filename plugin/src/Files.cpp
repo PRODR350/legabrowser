@@ -47,7 +47,7 @@ juce::Array<Remote> parseFiles (const juce::var& list)
     if (const auto* items = list.getArray())
         for (const auto& v : *items)
             files.add ({ (juce::int64) v["id"], (juce::int64) v["size"], v["ticket"].toString(), v["filename"].toString(),
-                         v["root"].toString(), v["rel_path"].toString(), v["pack"].toString() });
+                         v["root"].toString(), v["rel_path"].toString(), v["disk_rel_path"].toString(), v["pack"].toString() });
     return files;
 }
 
@@ -91,14 +91,15 @@ bool isAllowed (const juce::String& name)
 
 std::optional<juce::File> original (const Config& c, const Remote& r)
 {
-    if (r.root != "lib" || ! isAllowed (r.relPath) || c.library == juce::File())
+    const auto rel = r.diskRelPath.isNotEmpty() ? r.diskRelPath : (r.root == "lib" ? r.relPath : juce::String());
+    if (rel.isEmpty() || ! isAllowed (rel) || c.library == juce::File())
         return {};
 
     auto p = c.library;
-    for (const auto& part : juce::StringArray::fromTokens (r.relPath, "/", {}))
+    for (const auto& part : juce::StringArray::fromTokens (rel, "/", {}))
     {
         const auto safe = component (part);
-        if (! safe)
+        if (! safe || *safe != part)
             return {};
         p = p.getChildFile (*safe);
     }

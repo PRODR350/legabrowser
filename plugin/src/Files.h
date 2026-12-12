@@ -9,7 +9,7 @@ namespace lega
 struct Remote
 {
     juce::int64 id = 0, size = 0;
-    juce::String ticket, filename, root, relPath, pack;
+    juce::String ticket, filename, root, relPath, diskRelPath, pack;
 };
 
 struct Config

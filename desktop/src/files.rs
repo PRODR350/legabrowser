@@ -27,6 +27,8 @@ const ALLOWED: &[&str] = &[
 pub struct RemoteFile {
     pub root: String,
     pub rel_path: String,
+    #[serde(default)]
+    pub disk_rel_path: Option<String>,
     pub size: u64,
 }
 
@@ -173,12 +175,15 @@ impl Config {
 
     /// Fichier d'origine dans le dossier principal lié, s'il est présent sur ce PC.
     pub fn original(&self, f: &RemoteFile) -> Option<PathBuf> {
-        if f.root != "lib" || !is_allowed(&f.rel_path) {
+        let rel = f.disk_rel_path.as_deref().or_else(|| (f.root == "lib").then_some(f.rel_path.as_str()))?;
+        if !is_allowed(rel) {
             return None;
         }
         let mut p = self.library_dir.clone()?;
-        for part in f.rel_path.split('/') {
-            p.push(component(part).ok()?);
+        for part in rel.split('/') {
+            let safe = component(part).ok()?;
+            if safe != part { return None; }
+            p.push(safe);
         }
         has_size(&p, f.size).then_some(p)
     }
@@ -188,6 +193,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_file_on_linked_disk_is_used_without_a_copy() {
+        let root = std::env::temp_dir().join(format!("lb-shared-file-{}", std::process::id()));
+        let file = root.join("Neon Kit/Kicks/Kick.wav");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"sample").unwrap();
+        let config = Config { server_url: "http://server:8787".into(), library_dir: Some(root.clone()), save_dir: root.join("unused") };
+        let sample = RemoteFile { root: "up".into(), rel_path: "42/Kicks/Kick.wav".into(),
+            disk_rel_path: Some("Neon Kit/Kicks/Kick.wav".into()), size: 6 };
+        assert_eq!(config.original(&sample), Some(file));
+        assert!(!config.save_dir.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn pack_folder_stays_inside_the_library() {

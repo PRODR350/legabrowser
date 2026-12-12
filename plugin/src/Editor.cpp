@@ -254,7 +254,8 @@ void LegaEditor::handle (const juce::String& message)
         return;
     }
     const auto files = lega::parseFiles (json["files"]);
-    const auto current = config;
+    // Le disque réseau peut être relié après l'ouverture du plugin.
+    const auto current = lega::loadConfig();
     if (cmd == "prepare")
     {
         // Le plugin lit le cloud dans sa WebView sans télécharger les fichiers pour FL.

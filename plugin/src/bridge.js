@@ -17,6 +17,6 @@ window.LS_tempo = (bpm) => {
 addEventListener('DOMContentLoaded', () => {
   const style = document.createElement('style');
   // Ces réglages ouvrent des dialogues propres à l'application Windows.
-  style.textContent = '[data-native],#pick-library,#cloud-mount{display:none!important}';
+  style.textContent = '[data-native],#pick-library,#mount-options,#use-library{display:none!important}';
   document.head.append(style);
 });

@@ -123,13 +123,15 @@ cmake -S plugin -B target\plugin -A x64; cmake --build target\plugin --config Re
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\legasplice.iss
 ```
 
-Dans **Réglages**, **Installer le disque** monte un partage déjà accessible depuis Windows. **Lier un dossier réseau** permet aussi de sélectionner un partage monté manuellement. L'application ne télécharge plus automatiquement la bibliothèque sur le PC. Les anciennes copies locales sont conservées pour éviter de casser des projets FL qui les référencent.
+Dans **Réglages › Application Windows**, si le disque existe déjà, saisir directement son dossier Samples, par exemple `X:\SamplePacks`, puis cliquer **Utiliser ce dossier**. **Parcourir** permet de le choisir dans l’explorateur. **Installer un nouveau disque réseau** sert uniquement lorsqu’aucun disque n’est déjà monté. L'application ne télécharge plus automatiquement la bibliothèque sur le PC. Les anciennes copies locales sont conservées pour éviter de casser des projets FL qui les référencent.
 
 ## Disque cloud Windows
 
 Le conteneur HTTP sur le port 8787 ne peut pas, à lui seul, devenir un disque Windows. Sur le serveur, exposer le dossier hôte utilisé pour `/library` (par exemple `/DATA/Media/Samples`) comme **partage SMB distinct**, ou partager un de ses dossiers parents. Dans ZimaOS, l'app **Files** permet de choisir le dossier puis **Share Samba** ; sélectionner un compte membre avec accès **Read** et copier l'adresse Windows du partage. Activer le chiffrement SMB 3 et réserver l'accès au réseau privé ou au VPN. Les identifiants du partage sont gérés par Windows, séparément des comptes LegaBrowser. Désactiver la disponibilité hors connexion du partage pour éviter que Windows en conserve une copie disque.
 
-Sur le PC, dans **Réglages › Application Windows**, renseigner le chemin exact du dossier Samples, par exemple `\\10.242.0.1\Samples` ou `\\zimaos\DATA\Media\Samples`, choisir une lettre libre et cliquer **Installer le disque**. Windows confirme le partage et exige le chiffrement SMB 3. Le disque apparaît ensuite dans l'explorateur Windows ; **Ajouter le disque à FL Studio** le met dans son navigateur. Si le partage n'existe pas encore ou si le port SMB est fermé, le bouton affiche une erreur et aucun sample n'est copié.
+Si aucun disque n’existe encore sur le PC, ouvrir **Installer un nouveau disque réseau**, renseigner le chemin exact du dossier Samples, par exemple `\\10.242.0.1\Samples` ou `\\zimaos\DATA\Media\Samples`, choisir une lettre libre et cliquer **Installer le disque**. Windows confirme le partage et exige le chiffrement SMB 3. Le disque apparaît ensuite dans l'explorateur Windows ; **Ajouter le disque à FL Studio** le met dans son navigateur. Si le partage n'existe pas encore ou si le port SMB est fermé, le bouton affiche une erreur et aucun sample n'est copié.
+
+Le glisser-déposer depuis LegaBrowser vers FL Studio utilise le chemin réel du sample sous ce dossier, y compris pour les packs importés dans `/library`. Il ne crée pas de copie locale. Les anciens imports encore rangés hors de `/library` doivent être replacés sur le partage avant de pouvoir être glissés sans téléchargement.
 
 L'écoute dans l'application utilise le flux du serveur avec `Cache-Control: no-store` et un petit tampon en mémoire. L'application ne crée plus de miroir local. Windows, le navigateur ou FL Studio peuvent néanmoins garder des données temporaires en mémoire ou écrire leurs propres fichiers ; on ne peut pas garantir zéro octet local à l'échelle du système.
 

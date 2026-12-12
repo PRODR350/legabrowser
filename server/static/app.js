@@ -685,13 +685,17 @@ async function toggleFavorite(s) {
 function sendNative(cmd, list) {
   const files = list.slice(0, 100).map((s) => ({
     id: s.id, size: s.size, ticket: '', filename: s.filename,
-    root: s.root, rel_path: s.rel_path, pack: s.pack,
+    root: s.root, rel_path: s.rel_path, disk_rel_path: s.disk_rel_path, pack: s.pack,
   }));
   window.ipc.postMessage(JSON.stringify({ cmd, files }));
 }
 window.LS_native = (m) => {
   if (m.type === 'toast') toast(m.message);
   if (m.type === 'config') {
+    const previousLibrary = $('#local-library').textContent;
+    if (!$('#library-path').value || $('#library-path').value === previousLibrary) {
+      $('#library-path').value = m.library_dir || '';
+    }
     $('#local-library').textContent = m.library_dir || 'non lié';
     $('#save-dir').textContent = m.save_dir;
     $('#server-url').textContent = m.server_url;
@@ -709,6 +713,9 @@ window.LS_native = (m) => {
   }
 };
 $$('[data-native]').forEach((b) => (b.onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: b.dataset.native }))));
+$('#use-library').onclick = () => window.ipc.postMessage(JSON.stringify({
+  cmd: 'use_library', path: $('#library-path').value.trim(),
+}));
 $('#mount-drive').onclick = () => window.ipc.postMessage(JSON.stringify({
   cmd: 'mount_drive', path: $('#cloud-share').value.trim(), key: $('#cloud-letter').value,
 }));

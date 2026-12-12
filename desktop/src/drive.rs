@@ -1,9 +1,23 @@
-//! Monte un partage SMB du même serveur sans copier la bibliothèque sur le PC.
+//! Relie un dossier existant ou monte un partage SMB, sans copier la bibliothèque sur le PC.
 
 use crate::files;
 use anyhow::{ensure, Result};
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 use std::process::{Command, Stdio};
+
+/// Accepte directement un disque Windows déjà monté, par exemple X:\SamplePacks.
+pub fn existing_path(path: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(path.trim().trim_matches('"'));
+    ensure!(path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)),
+        "Indique un chemin absolu vers le dossier Samples, par exemple X:\\SamplePacks");
+    Ok(path)
+}
+
+pub fn existing(path: &str) -> Result<PathBuf> {
+    let path = existing_path(path)?;
+    ensure!(path.is_dir(), "Dossier inaccessible : vérifie que le disque réseau est connecté et que le chemin est exact");
+    Ok(path)
+}
 
 pub fn validate(server: &str, share: &str, letter: &str) -> Result<(String, String, PathBuf)> {
     ensure!(files::origin(server).is_some(), "Adresse du serveur invalide");
@@ -58,6 +72,13 @@ pub fn mount(_: &str, _: &str, _: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_mapped_drive_needs_no_new_smb_mapping() {
+        assert_eq!(existing_path(r"X:\SamplePacks").unwrap(), PathBuf::from(r"X:\SamplePacks"));
+        assert!(existing_path(r"X:\SamplePacks\..\Secret").is_err());
+        assert!(existing_path("SamplePacks").is_err());
+    }
 
     #[test]
     fn share_paths_are_validated_without_assuming_the_http_host() {
