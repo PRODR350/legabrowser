@@ -24,6 +24,7 @@ use axum::Json;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, OptionalExtension};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, SeekFrom, Write};
@@ -528,21 +529,6 @@ fn is_extra(rel: &str) -> bool {
     formats::kept(path) && !scan::is_indexed(path) && !covers::is_image(path)
 }
 
-/// Fichiers annexes de l'envoi que le dossier du pack a déjà (même nom, même taille).
-fn held(dir: &FsPath, files: &[(usize, String, u64)]) -> HashSet<usize> {
-    let key = |rel: &str, size| (rel.rsplit('/').next().unwrap_or(rel).to_lowercase(), size);
-    let mut have: HashMap<(String, u64), usize> = HashMap::new();
-    for (rel, size) in staged_files(dir).iter().filter(|f| is_extra(&f.0)) {
-        *have.entry(key(rel, *size)).or_default() += 1;
-    }
-    files
-        .iter()
-        .filter(|f| is_extra(&f.1))
-        .filter(|f| have.get_mut(&key(&f.1, f.2)).is_some_and(|n| *n > 0 && { *n -= 1; true }))
-        .map(|f| f.0)
-        .collect()
-}
-
 /// Fichiers reçus, en chemins relatifs à `/`.
 fn staged_files(dir: &FsPath) -> Vec<(String, u64)> {
     walkdir::WalkDir::new(dir)
@@ -767,23 +753,6 @@ fn archive_key(path: &FsPath) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().to_lowercase()
 }
 
-/// Le pack né de ces archives, quand toutes ont déjà été importées dans le même.
-fn recorded(app: &Shared, packs: &[dedup::Pack], archives: &[(String, u64)]) -> Res<Option<i64>> {
-    let c = app.db.lock().unwrap();
-    let mut st = c.prepare("SELECT pack_id FROM pack_sources WHERE name=?1 AND size=?2")?;
-    let mut common: Option<HashSet<i64>> = None;
-    for (path, size) in archives {
-        let ids: HashSet<i64> = st
-            .query_map(params![archive_key(FsPath::new(path)), *size as i64], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        common = Some(match common {
-            Some(kept) => kept.intersection(&ids).copied().collect(),
-            None => ids,
-        });
-    }
-    Ok(common.unwrap_or_default().into_iter().find(|id| packs.iter().any(|p| p.id == *id)))
-}
-
 pub async fn upload(State(app): State<Shared>, user: User, origin: Origin, mut multipart: Multipart) -> Res<Json<serde_json::Value>> {
     user.need("upload")?;
     let author = (user.id, user.username.clone());
@@ -822,11 +791,12 @@ pub struct Probe {
     #[serde(default)]
     group: String,
     files: Vec<(String, u64)>,
+    #[serde(default)]
+    hashes: Vec<Option<String>>,
 }
 
-/// Avant d'envoyer : compare le nom et les fichiers (chemin, taille) aux packs du serveur. `present` :
-/// rien à envoyer ; `partial` : seulement ce qui manque ; `new` : tout. Le contenu reçu est ensuite
-/// recomparé octet par octet.
+/// Le chemin et la taille repèrent les candidats. Seule une empreinte complète peut prouver
+/// qu'un sample est déjà présent ; l'envoi est ensuite recomparé octet par octet.
 pub async fn check(State(app): State<Shared>, user: User, Json(probe): Json<Probe>) -> Res<Json<serde_json::Value>> {
     user.need("upload")?;
     if probe.files.len() > MAX_ENTRIES {
@@ -849,7 +819,8 @@ fn compare(app: &Shared, user: &User, probe: Probe) -> Res<serde_json::Value> {
             Some((i, path.to_string_lossy().replace('\\', "/"), *size))
         })
         .collect();
-    let incoming: Vec<(String, u64)> = files.iter().filter(|f| scan::is_indexed(FsPath::new(&f.1))).map(|f| (f.1.clone(), f.2)).collect();
+    let indexed: Vec<&(usize, String, u64)> = files.iter().filter(|f| scan::is_indexed(FsPath::new(&f.1))).collect();
+    let incoming: Vec<(String, u64)> = indexed.iter().map(|f| (f.1.clone(), f.2)).collect();
     if scan::adopt(app, name)? {
         scan::request(app, false);
     }
@@ -860,22 +831,31 @@ fn compare(app: &Shared, user: &User, probe: Probe) -> Res<serde_json::Value> {
         give_genre(app, user, pack.id, pack.owner, meta::named_genre(&probe.group).unwrap_or_default())?;
         Ok(serde_json::json!({ "status": "present", "pack": { "id": pack.id, "name": pack.name }, "missing": missing, "limit": limit }))
     };
-    let archived = !incoming.is_empty() && incoming.iter().all(|f| unpack::is_archive(FsPath::new(&f.0)));
-    if archived {
-        if let Some(pack) = recorded(app, &packs, &incoming)?.and_then(|id| packs.iter().find(|p| p.id == id)) {
-            return present(pack, 0);
-        }
-    }
-    let matched = dedup::pair(&incoming, &found, |i, e| dedup::alike_path(&incoming[i].0, &e.inner));
+    let mut existing_hashes: HashMap<(String, String), Option<String>> = HashMap::new();
+    let matched = dedup::pair(&incoming, &found, |i, e| {
+        let Some(expected) = probe.hashes.get(indexed[i].0).and_then(Option::as_deref)
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())) else { return false };
+        existing_hashes.entry((e.root.clone(), e.rel.clone())).or_insert_with(|| {
+            let mut file = File::open(storage::file_path(app, &e.root, &e.rel)).ok()?;
+            let mut digest = Sha256::new();
+            let mut buffer = [0; 65536];
+            loop {
+                let n = file.read(&mut buffer).ok()?;
+                if n == 0 { break; }
+                digest.update(&buffer[..n]);
+            }
+            Some(format!("{:x}", digest.finalize()))
+        }).as_deref().is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+    });
+    let verify: Vec<usize> = files.iter().filter(|f| {
+        scan::is_indexed(FsPath::new(&f.1))
+            && probe.hashes.get(f.0).and_then(Option::as_deref).is_none()
+            && found.iter().any(|p| p.files.iter().any(|e| e.size == f.2))
+    }).map(|f| f.0).collect();
     let private = probe.visibility == "private" || !user.can("share");
     let linked = |id| matched.iter().flatten().any(|m| m.0 == id);
-    // Le dossier d'un pack présent, pour y chercher les fichiers qui ne sont pas listés.
-    let folder = |pack: &dedup::Pack| {
-        let dir = if pack.uploaded { Some(storage::pack_dir(app, pack.id)) } else { (!pack.folder.is_empty()).then(|| app.library_dir().join(&pack.folder)) };
-        dir.filter(|d| d.is_dir())
-    };
-    let partial = |pack: &dedup::Pack, had: &HashSet<usize>, only_extras: bool| {
-        let known: HashSet<&str> = incoming.iter().zip(&matched).filter(|x| x.1.is_some()).map(|x| x.0 .0.as_str()).collect();
+    let partial = |pack: &dedup::Pack, only_extras: bool| {
+        let known: HashSet<usize> = indexed.iter().zip(&matched).filter(|x| x.1.is_some()).map(|x| x.0 .0).collect();
         let pairs: Vec<(&str, &str)> = incoming
             .iter()
             .zip(&matched)
@@ -883,38 +863,26 @@ fn compare(app: &Shared, user: &User, probe: Probe) -> Res<serde_json::Value> {
             .collect();
         let (send, paths): (Vec<usize>, Vec<String>) = files
             .iter()
-            .filter(|f| !known.contains(f.1.as_str()) && !had.contains(&f.0) && (!only_extras || is_extra(&f.1)))
+            .filter(|f| !known.contains(&f.0) && (!only_extras || is_extra(&f.1)))
             // Suivre le rangement du pack présent, repéré grâce aux fichiers reconnus.
             .map(|f| (f.0, if pairs.is_empty() || unpack::is_archive(FsPath::new(&f.1)) { f.1.clone() } else { dedup::place(&f.1, name, pack, &pairs) }))
             .unzip();
-        serde_json::json!({ "status": "partial", "pack": { "id": pack.id, "name": pack.name }, "send": send, "paths": paths, "present": known.len(), "limit": limit })
+        serde_json::json!({ "status": "partial", "pack": { "id": pack.id, "name": pack.name }, "send": send, "paths": paths, "present": known.len(), "verify": verify, "limit": limit })
     };
-    if let Some((id, _)) = matched.first().copied().flatten().filter(|_| matched.iter().all(Option::is_some)) {
+    if let Some((id, _)) = matched.first().copied().flatten().filter(|(id, _)| matched.iter().all(|m| m.is_some_and(|(other, _)| other == *id))) {
         if let Some(pack) = packs.iter().find(|p| p.id == id) {
             if dedup::target(&found, user.id, name, private, app.policy().merge_others, &linked).is_some_and(|t| t.id == id) {
-                if let Some(had) = folder(pack).map(|dir| held(&dir, &files)) {
-                    if files.iter().any(|f| is_extra(&f.1) && !had.contains(&f.0)) {
-                        return Ok(partial(pack, &had, true));
-                    }
+                if files.iter().any(|f| is_extra(&f.1)) {
+                    return Ok(partial(pack, true));
                 }
             }
             return present(pack, 0);
         }
     }
-    let named = found.iter().find(|p| p.named(name)).copied();
-    // Le contenu d'une archive ne se compare qu'une fois envoyé : son nom suffit à l'écarter.
-    if let Some(pack) = named.filter(|_| archived) {
-        return present(pack, 0);
-    }
-    let unmatched = matched.iter().filter(|m| m.is_none()).count();
     let Some(pack) = dedup::target(&found, user.id, name, private, app.policy().merge_others, linked) else {
-        return match named {
-            Some(pack) => present(pack, unmatched),
-            None => Ok(serde_json::json!({ "status": "new", "pack": null, "limit": limit, "doubt": doubt(app, user, &packs, name, private) })),
-        };
+        return Ok(serde_json::json!({ "status": "new", "pack": null, "limit": limit, "doubt": doubt(app, user, &packs, name, private) }));
     };
-    let had = folder(pack).map(|dir| held(&dir, &files)).unwrap_or_default();
-    Ok(partial(pack, &had, false))
+    Ok(partial(pack, false))
 }
 
 /// Ce qui laisse penser qu'un nouveau pack serait mal rangé ; l'import attend alors une réponse.
@@ -1231,23 +1199,43 @@ mod tests {
         serde_json::from_slice(&call(app, cookie, method, uri, "application/json", body).await.1).unwrap()
     }
 
-    /// Ce que fait la page d'import : précontrôle, puis envoi de ce qu'il demande.
-    async fn web_import(app: &Shared, cookie: &str, path: &str, data: &[u8]) -> (serde_json::Value, serde_json::Value) {
-        let probe = serde_json::json!({ "name": "Kit", "visibility": "shared", "files": [[path, data.len()]] });
-        let checked = json(app, cookie, "POST", "/api/packs/check", probe).await;
-        let asked = checked["send"].as_array().map_or(vec![0], |s| s.iter().filter_map(|i| i.as_u64()).collect());
+    /// Suit checkJob puis uploadJob : le précontrôle repère les candidats, leurs empreintes
+    /// déterminent le plan, et seul partial.send part au serveur. Aucun force implicite.
+    async fn web_import_files(app: &Shared, cookie: &str, files: &[(&str, &[u8])], force: bool) -> (serde_json::Value, serde_json::Value) {
+        let paths: Vec<_> = files.iter().map(|(path, data)| serde_json::json!([path, data.len()])).collect();
+        let probe = serde_json::json!({ "name": "Kit", "visibility": "shared", "files": paths });
+        let mut checked = json(app, cookie, "POST", "/api/packs/check", probe.clone()).await;
+        if let Some(verify) = checked["verify"].as_array().filter(|v| !v.is_empty()) {
+            let mut hashes = vec![None; files.len()];
+            for index in verify.iter().filter_map(|i| i.as_u64()) {
+                let index = index as usize;
+                hashes[index] = Some(format!("{:x}", Sha256::digest(files[index].1)));
+            }
+            let mut probe = probe;
+            probe["hashes"] = serde_json::json!(hashes);
+            checked = json(app, cookie, "POST", "/api/packs/check", probe).await;
+        }
+        if checked["status"] == "present" && !force {
+            return (checked.clone(), serde_json::json!({ "id": checked["pack"]["id"], "count": 0, "skipped": 0, "present": true }));
+        }
+        let asked: Vec<usize> = if checked["status"] == "partial" && !force {
+            checked["send"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap() as usize).collect()
+        } else {
+            (0..files.len()).collect()
+        };
         let mut fields = vec![("name", "Kit".to_string()), ("visibility", "shared".to_string())];
-        // « present » : on envoie quand même, comme le bouton de la page.
-        if checked["status"] == "present" {
+        if force {
             fields.push(("force", "1".to_string()));
-        } else if let Some(id) = checked["pack"]["id"].as_i64() {
-            fields.push(("target", id.to_string()));
+        } else if checked["status"] == "partial" {
+            fields.push(("target", checked["pack"]["id"].as_i64().unwrap().to_string()));
         }
         let mut body = Vec::new();
         for (name, value) in fields {
             write!(body, "--LS\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").unwrap();
         }
-        for _ in asked {
+        for (position, index) in asked.into_iter().enumerate() {
+            let (path, data) = files[index];
+            let path = if checked["status"] == "partial" && !force { checked["paths"][position].as_str().unwrap() } else { path };
             write!(body, "--LS\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{path}\"\r\n\r\n").unwrap();
             body.extend_from_slice(data);
             body.extend_from_slice(b"\r\n");
@@ -1255,6 +1243,10 @@ mod tests {
         body.extend_from_slice(b"--LS--\r\n");
         let published = call(app, cookie, "POST", "/api/packs", "multipart/form-data; boundary=LS", body).await.1;
         (checked, serde_json::from_slice(&published).unwrap())
+    }
+
+    async fn web_import(app: &Shared, cookie: &str, path: &str, data: &[u8]) -> (serde_json::Value, serde_json::Value) {
+        web_import_files(app, cookie, &[(path, data)], false).await
     }
 
     /// Les fichiers du pack tels qu'on les télécharge, dans l'ordre de leur import.
@@ -1402,15 +1394,65 @@ mod tests {
         assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(1), Some(0)));
         let pack = published["id"].as_i64().unwrap();
 
+        let candidate = json(&app, &cookie, "POST", "/api/packs/check", serde_json::json!({
+            "name": "Kit", "visibility": "shared", "files": [[path, second.len()]],
+        })).await;
+        assert_eq!(candidate["status"], "partial");
+        assert_eq!(candidate["verify"], serde_json::json!([0]));
+
         let (checked, published) = web_import(&app, &cookie, path, &second).await;
-        assert_eq!(checked["status"], "present");
+        assert_eq!(checked["status"], "partial");
+        assert_eq!(checked["send"], serde_json::json!([0]));
         assert_eq!(published["id"].as_i64(), Some(pack));
         assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(1), Some(0)));
         assert_eq!(contents(&app, &cookie, pack).await, [first.clone(), second.clone()]);
 
-        let (_, published) = web_import(&app, &cookie, path, &second).await;
-        assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(0), Some(1)));
+        let (checked, published) = web_import(&app, &cookie, path, &second).await;
+        assert_eq!(checked["status"], "present");
+        assert_eq!(published["count"], 0);
         assert_eq!(contents(&app, &cookie, pack).await, [first, second]);
+
+        finish_test(dir, app).await;
+    }
+
+    #[tokio::test]
+    async fn web_import_force_is_separate_from_standard_import() {
+        let (dir, app, cookie) = test_app().await;
+        let sample = wav(1000);
+        let (_, first) = web_import(&app, &cookie, "Kit/kick.wav", &sample).await;
+        let pack = first["id"].as_i64().unwrap();
+        let (checked, forced) = web_import_files(&app, &cookie, &[("Kit/kick.wav", &sample)], true).await;
+        assert_eq!(checked["status"], "present");
+        assert_eq!(forced["id"].as_i64(), Some(pack));
+        assert_eq!((forced["count"].as_u64(), forced["skipped"].as_u64()), (Some(0), Some(1)));
+        assert_eq!(contents(&app, &cookie, pack).await, [sample]);
+        finish_test(dir, app).await;
+    }
+
+    #[tokio::test]
+    async fn web_import_partial_sends_changed_new_but_not_identical() {
+        let (dir, app, cookie) = test_app().await;
+        let (old_kick, changed_kick, snare, hat) = (wav(1000), wav(2000), wav(3000), wav(4000));
+        assert_eq!(old_kick.len(), changed_kick.len());
+        let (_, initial) = web_import_files(&app, &cookie, &[
+            ("Kit/Kicks/kick.wav", &old_kick),
+            ("Kit/Hats/hat.wav", &hat),
+        ], false).await;
+        let pack = initial["id"].as_i64().unwrap();
+        let (checked, published) = web_import_files(&app, &cookie, &[
+            ("Kit/Kicks/kick.wav", &changed_kick),
+            ("Kit/Snares/snare.wav", &snare),
+            ("Kit/Hats/hat.wav", &hat),
+        ], false).await;
+        assert_eq!(checked["status"], "partial");
+        assert_eq!(checked["send"], serde_json::json!([0, 1]));
+        assert_eq!(published["id"].as_i64(), Some(pack));
+        assert_eq!((published["count"].as_u64(), published["skipped"].as_u64()), (Some(2), Some(0)));
+        let contents = contents(&app, &cookie, pack).await;
+        assert_eq!(contents.len(), 4);
+        for expected in [&old_kick, &hat, &changed_kick, &snare] {
+            assert_eq!(contents.iter().filter(|actual| *actual == expected).count(), 1);
+        }
         finish_test(dir, app).await;
     }
 
@@ -1536,7 +1578,7 @@ mod tests {
         std::fs::write(library.join("Kit/own.wav"), wav(500)).unwrap();
         scanned(&app).await;
         let (first, second) = (wav(1000), wav(2000));
-        let (_, published) = web_import(&app, &cookie, "Kit/kick.wav", &first).await;
+        let (_, published) = web_import_files(&app, &cookie, &[("Kit/kick.wav", &first)], true).await;
         let pack = published["id"].as_i64().unwrap();
         web_import(&app, &cookie, "Kit/snare.wav", &second).await;
         // Sans « Importer quand même », un nom déjà pris ne crée jamais de copie.
@@ -1565,7 +1607,7 @@ mod tests {
         std::fs::write(library.join("__MACOSX/Kit/._old.wav"), b"x").unwrap();
         std::fs::write(library.join("Kit/old.wav"), &old).unwrap();
         // Le dossier n'est pas encore analysé : la vérification le prend quand même en compte.
-        let probe = serde_json::json!({ "name": "kit", "files": [["old.wav", old.len()], ["new.wav", new.len() + 2]] });
+        let probe = serde_json::json!({ "name": "kit", "files": [["old.wav", old.len()], ["new.wav", new.len() + 2]], "hashes": [format!("{:x}", Sha256::digest(&old)), null] });
         std::fs::rename(library.join("Kit"), library.join("kit")).unwrap();
         let checked = json(&app, &cookie, "POST", "/api/packs/check", probe).await;
         assert_eq!((checked["status"].as_str(), checked["send"].as_array().map(Vec::len)), (Some("partial"), Some(1)));
