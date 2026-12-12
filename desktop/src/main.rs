@@ -3,6 +3,7 @@
 
 mod files;
 mod drive;
+mod native_drag;
 mod fl;
 mod shell;
 mod update;
@@ -503,13 +504,7 @@ fn main() -> anyhow::Result<()> {
                 // Lancer un glisser bouton relâché déposerait le fichier sous le curseur.
                 if !left_button_down() {
                     notify(&webview, serde_json::json!({ "type": "toast", "message": "Fichier prêt : glisse-le de nouveau" }));
-                } else if let Err(e) = drag::start_drag(
-                    &window,
-                    drag::DragItem::Files(paths),
-                    drag::Image::Raw(include_bytes!("../assets/drag.png").to_vec()),
-                    |_, _| {},
-                    Default::default(),
-                ) {
+                } else if let Err(e) = native_drag::start(&paths) {
                     notify(&webview, serde_json::json!({ "type": "toast", "message": format!("Glisser impossible : {e}") }));
                 }
             }
@@ -559,15 +554,19 @@ fn main() -> anyhow::Result<()> {
                 }
                 "prepare" => {}
                 "drag" if !msg.files.is_empty() => {
-                    match msg.files.iter().map(|f| config.original(f)).collect::<Option<Vec<_>>>() {
-                        Some(paths) => {
-                            let _ = proxy.send_event(UserEvent::Drag(paths));
-                        }
-                        None => {
-                            let _ = proxy.send_event(UserEvent::Toast(
-                                "Glisser impossible : FL Studio exige un fichier accessible par chemin. Aucun sample cloud n'est copié sur ce PC.".into()
-                            ));
-                        }
+                    let mut paths = Vec::with_capacity(msg.files.len());
+                    let mut missing = None;
+                    for file in &msg.files {
+                        if let Some(path) = config.original(file) { paths.push(path); }
+                        else { missing = Some(file.rel_path.as_str()); break; }
+                    }
+                    if let Some(rel) = missing {
+                        let folder = config.library_dir.as_ref().map_or_else(|| "aucun dossier lié".into(), |p| p.display().to_string());
+                        let _ = proxy.send_event(UserEvent::Toast(format!(
+                            "Sample introuvable sur {folder} : {rel}. Vérifie que ce dossier correspond à celui du serveur."
+                        )));
+                    } else {
+                        let _ = proxy.send_event(UserEvent::Drag(paths));
                     }
                 }
                 "save" => {

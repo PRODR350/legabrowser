@@ -29,6 +29,8 @@ pub struct RemoteFile {
     pub rel_path: String,
     #[serde(default)]
     pub disk_rel_path: Option<String>,
+    #[serde(default)]
+    pub pack: String,
     pub size: u64,
 }
 
@@ -173,19 +175,33 @@ impl Config {
         })
     }
 
-    /// Fichier d'origine dans le dossier principal lié, s'il est présent sur ce PC.
+    /// Fichier d'origine dans le dossier partagé. L'index peut garder une ancienne taille.
     pub fn original(&self, f: &RemoteFile) -> Option<PathBuf> {
-        let rel = f.disk_rel_path.as_deref().or_else(|| (f.root == "lib").then_some(f.rel_path.as_str()))?;
-        if !is_allowed(rel) {
-            return None;
+        if f.root != "lib" && f.root != "up" { return None; }
+        let library = self.library_dir.as_ref()?;
+        let mut candidates = Vec::new();
+        if let Some(rel) = f.disk_rel_path.as_deref() { candidates.push(rel.to_string()); }
+        if f.root == "lib" { candidates.push(f.rel_path.clone()); }
+        if f.root == "up" {
+            if let Some((_, inside)) = f.rel_path.split_once('/') {
+                candidates.push(format!("{}/{inside}", f.pack));
+            }
         }
-        let mut p = self.library_dir.clone()?;
-        for part in rel.split('/') {
-            let safe = component(part).ok()?;
-            if safe != part { return None; }
-            p.push(safe);
+        let mut existing = None;
+        for rel in candidates {
+            if !is_allowed(&rel) { continue; }
+            let mut path = library.clone();
+            let mut valid = true;
+            for part in rel.split('/') {
+                if component(part).ok().as_deref() != Some(part) { valid = false; break; }
+                path.push(part);
+            }
+            if valid && path.is_file() {
+                if has_size(&path, f.size) { return Some(path); }
+                if existing.is_none() { existing = Some(path); }
+            }
         }
-        has_size(&p, f.size).then_some(p)
+        existing
     }
 
 }
@@ -202,7 +218,7 @@ mod tests {
         fs::write(&file, b"sample").unwrap();
         let config = Config { server_url: "http://server:8787".into(), library_dir: Some(root.clone()), save_dir: root.join("unused") };
         let sample = RemoteFile { root: "up".into(), rel_path: "42/Kicks/Kick.wav".into(),
-            disk_rel_path: Some("Neon Kit/Kicks/Kick.wav".into()), size: 6 };
+            disk_rel_path: Some("Neon Kit/Kicks/Kick.wav".into()), pack: "Neon Kit".into(), size: 6 };
         assert_eq!(config.original(&sample), Some(file));
         assert!(!config.save_dir.exists());
         fs::remove_dir_all(root).unwrap();

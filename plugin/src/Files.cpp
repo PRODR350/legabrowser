@@ -91,21 +91,32 @@ bool isAllowed (const juce::String& name)
 
 std::optional<juce::File> original (const Config& c, const Remote& r)
 {
-    const auto rel = r.diskRelPath.isNotEmpty() ? r.diskRelPath : (r.root == "lib" ? r.relPath : juce::String());
-    if (rel.isEmpty() || ! isAllowed (rel) || c.library == juce::File())
+    if ((r.root != "lib" && r.root != "up") || c.library == juce::File())
         return {};
-
-    auto p = c.library;
-    for (const auto& part : juce::StringArray::fromTokens (rel, "/", {}))
+    juce::StringArray candidates;
+    if (r.diskRelPath.isNotEmpty()) candidates.add (r.diskRelPath);
+    if (r.root == "lib") candidates.add (r.relPath);
+    if (r.root == "up" && r.relPath.containsChar ('/'))
+        candidates.add (r.pack + "/" + r.relPath.fromFirstOccurrenceOf ("/", false, false));
+    std::optional<juce::File> existing;
+    for (const auto& rel : candidates)
     {
-        const auto safe = component (part);
-        if (! safe || *safe != part)
-            return {};
-        p = p.getChildFile (*safe);
+        if (! isAllowed (rel)) continue;
+        auto p = c.library;
+        bool valid = true;
+        for (const auto& part : juce::StringArray::fromTokens (rel, "/", {}))
+        {
+            const auto safe = component (part);
+            if (! safe || *safe != part) { valid = false; break; }
+            p = p.getChildFile (*safe);
+        }
+        if (valid && p.existsAsFile())
+        {
+            if (hasSize (p, r.size)) return p;
+            if (! existing) existing = p;
+        }
     }
-    if (! hasSize (p, r.size))
-        return {};
-    return p;
+    return existing;
 }
 
 std::optional<juce::File> destination (const Config& c, const Remote& r)
