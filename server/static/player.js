@@ -273,10 +273,18 @@ const Sounds = (() => {
 
     media.addEventListener('playing', () => {
       heard = true;
-      // Le décodage ne commence qu'une fois le son parti : il ne lui dispute pas le débit.
-      // Une écoute simple est déjà fluide en streaming ; le tampon sert surtout aux boucles.
-      if (!buffered && !entry && fits(sample) && repeats()) entry = fetchSound(sample, false);
+      // Démarrer le décodage après le son : un deuxième Play ou → repart alors du tampon.
+      // La boucle garde sa priorité immédiate ; une écoute simple attend un court instant.
       const mine = sample;
+      if (!buffered && !entry && fits(mine)) {
+        const prepare = () => {
+          if (sample !== mine || buffered || entry) return;
+          giveWay(url(mine));
+          entry = fetchSound(mine, false);
+          entry.done.finally(() => sample === mine && release());
+        };
+        if (repeats()) prepare(); else setTimeout(prepare, 250);
+      }
       if (entry && !entry.buffer) entry.done.finally(() => sample === mine && release());
       else release();
       clearInterval(timer);
@@ -323,6 +331,9 @@ const Sounds = (() => {
         // À un autre tempo sans boucle, la balise audio garde la hauteur avec un meilleur rendu.
         buffered = Boolean(entry?.buffer) && (speed === 1 || repeats());
         if (!buffered) stream();
+      } else if (!buffered && media.paused && entry?.buffer && (speed === 1 || repeats())) {
+        const where = Number.isFinite(media.duration) && media.duration > 0 ? media.currentTime / media.duration : 0;
+        takeOver(where, 0);
       }
       if (!buffered) return media.play();
       if (paused) {
@@ -340,6 +351,16 @@ const Sounds = (() => {
       silence();
       paused = true;
       emit('pause');
+    };
+    self.restart = () => {
+      if (!sample) return;
+      if (!buffered && entry?.buffer && (speed === 1 || repeats())) {
+        takeOver(0, 0);
+        if (self.paused) self.play();
+        return;
+      }
+      self.currentTime = 0;
+      if (self.paused) self.play();
     };
 
     Object.defineProperties(self, {

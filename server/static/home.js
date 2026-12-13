@@ -1,6 +1,6 @@
 'use strict';
 /* Accueil : ce qui bouge sur le serveur. Utilise les fonctions de `app.js` et `artists.js`. */
-const home = { shown: '', no: 0 };
+const home = { shown: '', no: 0, activity: [], expanded: false };
 const relative = new Intl.RelativeTimeFormat('fr', { numeric: 'auto' });
 const PROJECT_STATE = { wip: 'En cours', done: 'Terminé', paused: 'En pause', todo: 'À classer' };
 const FEED_ICONS = { added: 'plus', changed: 'edit', classified: 'project', collected: 'star' };
@@ -18,14 +18,27 @@ async function loadHome() {
   const no = ++home.no;
   const [data] = await Promise.all([api('/api/home'), loadAvatars().catch(() => {})]);
   if (no !== home.no) return;
-  const seen = JSON.stringify([data, photos]);
+  const seen = JSON.stringify([data, photos, me.username]);
   // Un rafraîchissement sans nouveauté ne doit pas déplacer ce qu'on est en train de lire.
   if (seen === home.shown) return $$('#view-home time').forEach((t) => (t.textContent = ago(Number(t.dataset.at))));
   home.shown = seen;
   renderHome(data);
 }
 
+$('#home-find').onclick = () => { applyFilters({ family: 'audio' }); showView('explore', true); $('#q').focus(); };
+$('#home-feed-toggle').onclick = () => { home.expanded = !home.expanded; renderFeed(); };
+
+function renderFeed() {
+  const entries = home.expanded ? home.activity : home.activity.slice(0, 5);
+  fillHome('#home-feed', entries.map(feedLine), 'Aucune activité pour le moment.');
+  const toggle = $('#home-feed-toggle');
+  toggle.hidden = home.activity.length <= 5;
+  toggle.textContent = home.expanded ? 'Réduire ↑' : 'Voir plus ›';
+}
+
 function renderHome({ stats, packs, projects, activity }) {
+  $('#home-welcome').textContent = `Bonjour ${me.username}`;
+  $('#home-import-go').hidden = !can('upload');
   $('#home-sub').textContent = stats.week
     ? `${stats.week} fichier${stats.week > 1 ? 's' : ''} ajouté${stats.week > 1 ? 's' : ''} ces 7 derniers jours`
     : 'Rien de neuf ces 7 derniers jours';
@@ -34,8 +47,7 @@ function renderHome({ stats, packs, projects, activity }) {
     [stats.files, 'Fichiers', explore({})],
     [stats.packs, 'Packs', () => showView('packs')],
     [stats.projects, 'Projets', explore({ family: 'project', sort: 'added', dir: 'desc' })],
-    [stats.wip, 'Projets en cours', () => { board.state = 'wip'; board.artist = null; showView('artists'); }],
-    [stats.week, 'Ajouts sur 7 jours', explore({ sort: 'added', dir: 'desc' })],
+    ...(stats.wip ? [[stats.wip, 'Projets en cours', () => { board.state = 'wip'; board.artist = null; showView('artists'); }]] : []),
   ].map(([n, label, onclick]) => h('button', { type: 'button', onclick }, h('b', {}, n.toLocaleString('fr-FR')), label)));
 
   fillHome('#home-packs', packs.map((p) => h('button', { type: 'button', className: 'shelf', title: p.name, onclick: () => openPack(p.id) },
@@ -45,7 +57,8 @@ function renderHome({ stats, packs, projects, activity }) {
     h('small', {}, `${p.count} fichier${p.count > 1 ? 's' : ''} · ${p.owner || (p.source === 'lib' ? 'dossier principal' : 'importé')}`),
     h('small', {}, when(p.at)))), 'Aucun pack pour le moment.');
   fillHome('#home-projects', projects.map(recentRow), 'Aucun projet pour le moment.');
-  fillHome('#home-feed', activity.map(feedLine), 'Aucune activité pour le moment.');
+  home.activity = activity;
+  renderFeed();
 }
 
 function fillHome(id, children, empty) {

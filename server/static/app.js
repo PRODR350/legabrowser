@@ -724,14 +724,15 @@ $('#mount-drive').onclick = () => window.ipc.postMessage(JSON.stringify({
 const audio = Sounds.player($('#audio'));
 // Le lecteur pilote celui des samples ou, pour un MIDI, scoreDeck qui en imite l'interface.
 let deck = audio;
-const progress = () => (deck.duration ? deck.currentTime / deck.duration : 0);
+let sweep = null;
+const progress = () => (sweep?.preview ?? (deck.duration ? deck.currentTime / deck.duration : 0));
 function drawPlayer() {
   if (!current) return;
   const canvas = $('#big-wave');
   if (deck === scoreDeck) return scoreDeck.draw(canvas);
   drawWave(canvas, current.peaks, progress());
   // Passage du son répété en boucle : [début, fin] en fraction de sa durée.
-  const region = audio.region;
+  const region = sweep?.loopRange || audio.region;
   if (!region) return;
   const g = canvas.getContext('2d');
   g.fillStyle = `${waveColors[2]}40`;
@@ -846,7 +847,26 @@ function playPrevious() {
   if (last) follow({ s: items.find((x) => x.id === last[0].id) || last[0], list: items.some((x) => x.id === last[0].id) ? items : last[1] }, false);
 }
 const playNext = () => (current ? guard(advance)(shownList()) : step(1));
-const togglePlay = () => (!current ? play(Math.max(cursor, 0)) : deck.paused ? deck.play() : deck.pause());
+function stopPlayback() {
+  if (!current) return;
+  deck.pause();
+  if (deck === audio) audio.region = null;
+  deck.currentTime = 0;
+  $('#time').textContent = '0:00';
+  drawPlayer();
+}
+function replayCurrent() {
+  if (!current) return play(Math.max(cursor, 0));
+  if (deck === audio) {
+    audio.region = null;
+    audio.restart();
+  } else {
+    deck.currentTime = 0;
+    if (deck.paused) deck.play();
+  }
+  drawPlayer();
+}
+const togglePlay = () => (!current ? play(Math.max(cursor, 0)) : deck.paused ? deck.play() : stopPlayback());
 function step(d) {
   const i = Math.min(items.length - 1, Math.max(0, cursor + d));
   if (!items[i]) return;
@@ -879,9 +899,9 @@ $('#instrument').onchange = guard(async (e) => {
 });
 audio.volume = 0.8;
 for (const d of [audio, scoreDeck]) {
-  d.onplay = () => { if (d === deck) $('#play').classList.add('is-playing'); };
+  d.onplay = () => { if (d === deck && !d.paused) $('#play').classList.add('is-playing'); };
   d.onpause = () => {
-    if (d !== deck) return;
+    if (d !== deck || !d.paused) return;
     $('#play').classList.remove('is-playing');
     if (d === scoreDeck) drawPlayer();
   };
@@ -903,44 +923,48 @@ let lastPlayerFrame = 0;
   }
   requestAnimationFrame(animate);
 })();
-let sweep = null;
 const waveAt = (e) => {
-  const r = e.target.getBoundingClientRect();
+  const r = e.currentTarget.getBoundingClientRect();
   // Un peu avant la toute fin : le son ne doit pas se terminer avant de reboucler.
   return Math.min(0.995, Math.max(0, (e.clientX - r.left) / r.width));
 };
 $('#big-wave').onpointerdown = (e) => {
-  sweep = null;
-  if (e.button || !current || deck !== audio || !audio.duration) return;
-  sweep = { x: e.clientX, from: waveAt(e), moved: false };
-  e.target.setPointerCapture(e.pointerId);
+  if (e.button !== 0 || !current || !deck.duration) return;
+  sweep = { id: e.pointerId, x: e.clientX, from: waveAt(e), moved: false,
+    loop: e.shiftKey && deck === audio, preview: null, loopRange: null };
+  e.currentTarget.setPointerCapture(e.pointerId);
 };
 $('#big-wave').onpointermove = (e) => {
-  if (!sweep || !e.buttons || (!sweep.moved && Math.abs(e.clientX - sweep.x) < 6)) return;
+  if (!sweep || sweep.id !== e.pointerId || !(e.buttons & 1)) return;
+  if (!sweep.moved && Math.abs(e.clientX - sweep.x) < 4) return;
   sweep.moved = true;
   const to = waveAt(e);
-  audio.region = [Math.min(sweep.from, to), Math.max(sweep.from, to)];
+  if (sweep.loop) sweep.loopRange = [Math.min(sweep.from, to), Math.max(sweep.from, to)];
+  else sweep.preview = to;
   drawPlayer();
 };
-$('#big-wave').onpointerup = () => {
-  if (!sweep?.moved) return;
-  audio.currentTime = audio.region[0] * audio.duration;
-  if (audio.paused) audio.play();
-};
-$('#big-wave').onclick = (e) => {
-  // La fin d'un glissé déclenche aussi un clic : il ne doit pas effacer le passage.
-  if (sweep?.moved) return (sweep = null);
-  if (!current || !deck.duration) return;
-  audio.region = null;
-  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left;
-  deck.currentTime = deck === scoreDeck ? scoreDeck.timeAt(x, r.width) : (x / r.width) * audio.duration;
+$('#big-wave').onpointerup = (e) => {
+  if (!sweep || sweep.id !== e.pointerId) return;
+  const drag = sweep, to = waveAt(e), width = e.currentTarget.getBoundingClientRect().width;
+  sweep = null;
+  if (drag.loop && drag.moved && Math.abs(to - drag.from) >= Math.max(0.01, 12 / width)) {
+    audio.region = [Math.min(drag.from, to), Math.max(drag.from, to)];
+    audio.currentTime = audio.region[0] * audio.duration;
+    if (audio.paused) audio.play();
+  } else {
+    if (deck === audio) audio.region = null;
+    deck.currentTime = deck === scoreDeck ? scoreDeck.timeAt(to * width, width) : to * audio.duration;
+  }
   drawPlayer();
+  e.preventDefault();
 };
+$('#big-wave').onpointercancel = () => { sweep = null; drawPlayer(); };
 document.addEventListener('keydown', (e) => {
   if (!me || $('#dialog').open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input,textarea,select')) return;
   const k = e.key.toLowerCase();
+  if (e.repeat && (k === ' ' || k === 'arrowright')) return;
   if (k === ' ') togglePlay();
-  else if (k === 'arrowright' && SEARCHING.includes(view)) playNext();
+  else if (k === 'arrowright' && (current || SEARCHING.includes(view))) replayCurrent();
   else if (k === 'arrowdown' && view !== 'artists' && view !== 'packs') step(1);
   else if (k === 'arrowup' && view !== 'artists' && view !== 'packs') step(-1);
   else if (k === 'l') toggleLoop();
