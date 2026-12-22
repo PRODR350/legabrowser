@@ -147,6 +147,7 @@ pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Res<impl IntoR
     let signed = user.is_some();
     Ok(Json(serde_json::json!({
         "user": user,
+        "server_version": option_env!("LEGABROWSER_VERSION").unwrap_or("Développement"),
         "first_user": first,
         "registration_open": mode != "closed",
         "registration": mode,

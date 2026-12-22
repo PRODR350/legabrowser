@@ -44,7 +44,7 @@ jobs:
           Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$env:WEBVIEW2_VERSION/microsoft.web.webview2.$env:WEBVIEW2_VERSION.nupkg" -OutFile $nupkg
           Expand-Archive $nupkg "$env:USERPROFILE\.nuget\packages\microsoft.web.webview2\$env:WEBVIEW2_VERSION"
           $juce = (Resolve-Path target/JUCE).Path.Replace('\', '/')
-          cmake -S plugin -B target/plugin -A x64 "-DJUCE_DIR_PATH=$juce" "-DWEBVIEW2_VERSION=$env:WEBVIEW2_VERSION"
+          cmake -S plugin -B target/plugin -A x64 "-DJUCE_DIR_PATH=$juce" "-DWEBVIEW2_VERSION=$env:WEBVIEW2_VERSION" "-DLEGABROWSER_VERSION=$($env:TAG.TrimStart('v'))"
           cmake --build target/plugin --config Release --target LegaBrowserPlugin_VST3
 
       - name: Construire l'installeur

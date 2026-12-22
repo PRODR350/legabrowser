@@ -107,9 +107,11 @@ function filters() {
   const q = $('#q').value.trim();
   if (q) out.q = q;
   for (const c of controls) {
+    if (bpmMode === 'exact' && ['bpm_min', 'bpm_max'].includes(c.dataset.f)) continue;
     const v = c.type === 'checkbox' ? (c.checked ? '1' : '') : c.value;
     if (v) out[c.dataset.f] = v;
   }
+  if (bpmMode === 'exact' && $('#bpm-exact').value) out.bpm_min = out.bpm_max = $('#bpm-exact').value;
   return { ...out, ...scope };
 }
 function applyFilters(params) {
@@ -122,14 +124,46 @@ function applyFilters(params) {
       c.value = v;
     }
   }
+  const lo = params.bpm_min || '', hi = params.bpm_max || '';
+  $('#bpm-exact').value = lo && hi && Number(lo) === Number(hi) ? lo : '';
+  setBpmMode(lo || hi ? ($('#bpm-exact').value ? 'exact' : 'range') : 'exact');
   scope = {};
   for (const k of ['folder', 'collection', 'favorite', 'owner', 'recent']) if (params[k]) scope[k] = params[k];
 }
 const queryString = () => new URLSearchParams(filters()).toString();
 
+let bpmMode = 'exact';
+function setBpmMode(mode) {
+  bpmMode = mode;
+  $('#bpm-range').hidden = mode === 'exact';
+  $('#bpm-exact-field').hidden = mode !== 'exact';
+  $$('[data-bpm-mode]').forEach((b) => {
+    const active = b.dataset.bpmMode === mode;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
+}
+$$('[data-bpm-mode]').forEach((b) => b.onclick = () => {
+  const next = b.dataset.bpmMode;
+  if (next === bpmMode) return;
+  const lo = $('[data-f=bpm_min]'), hi = $('[data-f=bpm_max]'), exact = $('#bpm-exact');
+  if (next === 'range') lo.value = hi.value = exact.value;
+  else exact.value = lo.value && hi.value && Number(lo.value) === Number(hi.value) ? lo.value : '';
+  setBpmMode(next);
+  changed(0);
+});
+$('#bpm-exact').addEventListener('input', () => changed(200));
+$('#bpm-clear').onclick = () => {
+  $('#bpm-exact').value = $('[data-f=bpm_min]').value = $('[data-f=bpm_max]').value = '';
+  $('[data-f=bpm_double]').checked = false;
+  changed(0);
+};
+setBpmMode('exact');
+
 let debounce;
 function changed(delay = 60) {
   clearTimeout(debounce);
+  syncDrops();
   debounce = setTimeout(guard(() => search(false, true)), delay);
 }
 $('#q').addEventListener('input', () => {
@@ -187,8 +221,8 @@ function setDrop(id, label, value) {
 function syncDrops() {
   const v = (name) => $(`[data-f=${name}]`).value;
   setDrop('#drop-key', 'Tonalité', [v('key'), { maj: 'majeur', min: 'mineur' }[v('mode')]].filter(Boolean).join(' '));
-  const lo = v('bpm_min'), hi = v('bpm_max');
-  setDrop('#drop-bpm', 'BPM', (lo || hi) && `${lo && hi ? `${lo}–${hi}` : lo ? `≥ ${lo}` : `≤ ${hi}`} BPM`);
+  const { bpm_min: lo, bpm_max: hi } = filters();
+  setDrop('#drop-bpm', 'BPM', (lo || hi) && `${lo && hi ? (Number(lo) === Number(hi) ? lo : `${lo}–${hi}`) : lo ? `≥ ${lo}` : `≤ ${hi}`} BPM`);
 }
 document.addEventListener('pointerdown', (e) => $$('.drop-filter[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
 $$('.drop-filter').forEach((d) => d.addEventListener('keydown', (e) => { if (e.key === 'Escape') { d.open = false; d.querySelector('summary').focus(); } }));
@@ -306,18 +340,22 @@ $('#pal-q').addEventListener('keydown', (e) => {
 $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') closePalette(); });
 
 const FRESH = 30000;
-let asking, awaited = 0;
+let asking, awaited = 0, loadedQuery = '', offset = 0;
+const loadedIds = new Set();
 async function search(append = false, reuse = false) {
+  const params = new URLSearchParams(filters());
+  history.replaceState(null, '', params.toString() ? `#${params}` : location.pathname);
+  params.set('seed', seed);
+  // La liste des récents reste stable pendant qu'on parcourt ses pages.
+  if (params.has('recent')) params.set('ids', append ? new URLSearchParams(loadedQuery).get('ids') || '0' : recentIds().join(',') || '0');
+  const key = params.toString();
+  if (append && (awaited || key !== loadedQuery || $('#more').hidden || !SEARCHING.includes(view))) return;
   const no = ++requestNo;
   if (!append) awaited = no;
   asking?.abort();
   asking = new AbortController();
-  const params = new URLSearchParams(filters());
-  history.replaceState(null, '', params.toString() ? `#${params}` : location.pathname);
   params.set('limit', PAGE);
-  params.set('offset', append ? items.length : 0);
-  params.set('seed', seed);
-  if (params.has('recent')) params.set('ids', recentIds().join(',') || '0');
+  params.set('offset', append ? offset : 0);
   const query = `/api/samples?${params}`;
   const known = reuse && answers.get(query);
   let data = known && Date.now() - known.at < FRESH && structuredClone(known.data);
@@ -326,33 +364,45 @@ async function search(append = false, reuse = false) {
     try { data = await api(query, 'GET', undefined, asking.signal); }
     catch (e) {
       if (no !== requestNo) return;
+      awaited = 0;
       $('#results').classList.remove('loading');
       throw e;
     }
     if (no !== requestNo) return;
-    answers.delete(query);
-    answers.set(query, { at: Date.now(), data: structuredClone(data) });
-    if (answers.size > 8) answers.delete(answers.keys().next().value);
+    if (!append) {
+      answers.delete(query);
+      answers.set(query, { at: Date.now(), data: structuredClone(data) });
+      if (answers.size > 8) answers.delete(answers.keys().next().value);
+    }
   }
   $('#results').classList.remove('loading');
   awaited = 0;
   if (SEARCHING.includes(view) && trail.list[trail.at]?.view === view) trail.list[trail.at].query = filters();
   total = data.total;
   if (!append) {
-    waveSight.disconnect();
-    items = []; selected.clear(); cursor = -1; $('#results').replaceChildren();
-    if (reuse) $('main').scrollTop = 0;
+    const resetPosition = reuse || key !== loadedQuery;
+    clearSampleRows();
+    items = []; selected.clear(); cursor = -1;
+    loadedIds.clear();
+    offset = 0;
+    loadedQuery = key;
+    if (resetPosition) $('main').scrollTop = 0;
   }
-  const start = items.length;
   if (params.has('recent') && !sortSelect.value) byRecency(data.items);
-  items.push(...data.items);
-  $('#results').append(...data.items.map((s, i) => row(s, start + i)));
-  if (!items.length) $('#results').append(h('div', { className: 'empty' }, params.has('recent') && !recentIds().length ? 'Rien écouté pour le moment.' : 'Aucun fichier ne correspond.'));
+  offset += data.items.length;
+  for (const s of data.items) {
+    if (loadedIds.has(s.id)) continue;
+    loadedIds.add(s.id);
+    items.push(s);
+  }
+  if (!items.length) $('#results').replaceChildren(h('div', { className: 'empty' }, params.has('recent') && !recentIds().length ? 'Rien écouté pour le moment.' : 'Aucun fichier ne correspond.'));
+  else renderSampleRows();
   $('#count').textContent = `${total} fichier${total > 1 ? 's' : ''}`;
-  $('#more').hidden = items.length >= total || !data.items.length;
+  $('#loaded-count').textContent = offset < total ? `${items.length} chargés` : '';
+  $('#more').hidden = offset >= total || !data.items.length;
   // Ré-observer redemande un avis : le bouton peut être resté à portée après l'ajout.
   nextPage.unobserve($('#more'));
-  nextPage.observe($('#more'));
+  if (!$('#more').hidden) nextPage.observe($('#more'));
   crumbs();
   markScope();
   syncFilterUi();
@@ -364,12 +414,22 @@ async function search(append = false, reuse = false) {
 let following;
 // Une seule page suivante à la fois, et jamais par-dessus une nouvelle recherche.
 function loadMore() {
-  if (awaited) return Promise.resolve();
-  return (following ||= search(true).finally(() => (following = null)));
+  if (awaited || $('#more').hidden || !SEARCHING.includes(view)) return Promise.resolve();
+  if (!following) {
+    const button = $('#more');
+    button.disabled = true;
+    button.textContent = 'Chargement…';
+    following = search(true).finally(() => {
+      following = null;
+      button.disabled = false;
+      button.textContent = 'Charger plus de fichiers';
+    });
+  }
+  return following;
 }
 $('#more').onclick = guard(loadMore);
 const nextPage = new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) guard(loadMore)(); },
-  { root: $('main'), rootMargin: '0px 0px 900px' });
+  { root: $('main'), rootMargin: '0px 0px 600px' });
 
 function crumbs() {
   const el = $('#crumbs');
@@ -477,40 +537,53 @@ function fitCanvas(canvas) {
   const w = Math.round(canvas.clientWidth * dpr()), hgt = Math.round(canvas.clientHeight * dpr());
   if (w && hgt && (canvas.width !== w || canvas.height !== hgt)) { canvas.width = w; canvas.height = hgt; }
 }
+const waveGeometry = new WeakMap();
 function drawWave(canvas, peaks, progress = 0) {
+  if (!canvas || !canvas.clientWidth || !canvas.clientHeight) return;
   fitCanvas(canvas);
   const g = canvas.getContext('2d');
   const { width: w, height: hgt } = canvas;
   g.clearRect(0, 0, w, hgt);
   if (!peaks.length) return;
-  const unit = 3 * dpr();
-  const bars = Math.max(1, Math.min(peaks.length, Math.floor(w / unit)));
-  const step = w / bars, bw = Math.max(1, step * 0.62);
-  const played = g.createLinearGradient(0, 0, w, 0);
-  played.addColorStop(0, waveColors[2]);
-  played.addColorStop(1, waveColors[1]);
-  for (let i = 0; i < bars; i++) {
-    // Pic le plus fort de la tranche de la forme d'onde couverte par cette barre.
-    const a = Math.floor((i * peaks.length) / bars), b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / bars));
-    let p = 0;
-    for (let j = a; j < b; j++) p = Math.max(p, peaks[j]);
-    const v = Math.max(bw, (p / 255) * hgt * 0.94);
-    g.fillStyle = (i + 0.5) / bars < progress ? played : waveColors[0];
-    g.beginPath();
-    if (canvas.id) {
-      // Lecteur : barres posées sur une ligne, avec leur reflet estompé dessous.
-      const base = hgt * 0.68, up = Math.max(bw, (p / 255) * base * 0.96);
-      g.roundRect(i * step, base - up, bw, up, bw / 2);
-      g.fill();
-      g.globalAlpha = 0.28;
-      g.beginPath();
-      g.roundRect(i * step, base + dpr(), bw, Math.max(bw, up * 0.42), bw / 2);
-      g.fill();
-      g.globalAlpha = 1;
-    } else {
-      g.roundRect(i * step, (hgt - v) / 2, bw, v, bw / 2);
-      g.fill();
+  let geometry = waveGeometry.get(canvas);
+  if (!geometry || geometry.peaks !== peaks || geometry.w !== w || geometry.hgt !== hgt) {
+    const bars = Math.max(1, Math.min(peaks.length, Math.floor(w / (3 * dpr()))));
+    const step = w / bars, bw = Math.max(1, step * 0.62);
+    const path = new Path2D(), reflection = canvas.id ? new Path2D() : null;
+    for (let i = 0; i < bars; i++) {
+      const a = Math.floor((i * peaks.length) / bars), b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / bars));
+      let p = 0;
+      for (let j = a; j < b; j++) p = Math.max(p, peaks[j]);
+      const v = Math.max(bw, (p / 255) * hgt * 0.94);
+      if (reflection) {
+        const base = hgt * 0.68, up = Math.max(bw, (p / 255) * base * 0.96);
+        path.roundRect(i * step, base - up, bw, up, bw / 2);
+        reflection.roundRect(i * step, base + dpr(), bw, Math.max(bw, up * 0.42), bw / 2);
+      } else path.roundRect(i * step, (hgt - v) / 2, bw, v, bw / 2);
     }
+    geometry = { peaks, w, hgt, path, reflection };
+    waveGeometry.set(canvas, geometry);
+  }
+  const paint = (color) => {
+    g.fillStyle = color;
+    g.fill(geometry.path);
+    if (geometry.reflection) {
+      g.globalAlpha = 0.28;
+      g.fill(geometry.reflection);
+      g.globalAlpha = 1;
+    }
+  };
+  paint(waveColors[0]);
+  if (progress > 0) {
+    const played = g.createLinearGradient(0, 0, w, 0);
+    played.addColorStop(0, waveColors[2]);
+    played.addColorStop(1, waveColors[1]);
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, Math.min(1, progress) * w, hgt);
+    g.clip();
+    paint(played);
+    g.restore();
   }
   if (progress > 0 && progress < 1 && canvas.id) {
     g.fillStyle = '#fff';
@@ -528,6 +601,7 @@ const artHue = (s) => (hash(s.rel_path.split('/').slice(0, -1).join('/') || s.pa
 const fmtTime = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 const ICONS = {
   play: '<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M8 6v12M16 6v12" stroke-width="3.5"/>',
   star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
@@ -566,9 +640,73 @@ const waveSight = new IntersectionObserver((seen) => {
   for (const { target, isIntersecting } of seen) {
     if (!isIntersecting) continue;
     waveSight.unobserve(target);
-    drawWave(target, target.peaks);
+    drawWave(target, target.peaks, target.closest('.sample') === playingRow ? progress() : 0);
   }
 }, { root: $('main'), rootMargin: '600px 0px' });
+
+// Ne garder dans le DOM que les lignes proches de la fenêtre, même après des milliers de résultats.
+const sampleRows = new Map();
+const aboveRows = h('div', { className: 'sample-spacer', 'aria-hidden': 'true' });
+const belowRows = h('div', { className: 'sample-spacer', 'aria-hidden': 'true' });
+const sampleList = $('#results'), sampleViewport = $('main');
+let rowFrame = 0, rowHeight = 60, playingRow = null;
+function unmountSample(index, s) {
+  const canvas = s.el?.querySelector('canvas');
+  if (canvas) waveSight.unobserve(canvas);
+  if (playingRow === s.el) playingRow = null;
+  s.el?.remove();
+  s.el = s.star = null;
+  sampleRows.delete(index);
+}
+function clearSampleRows() {
+  for (const [index, s] of sampleRows) unmountSample(index, s);
+  sampleList.replaceChildren();
+}
+function renderSampleRows() {
+  if (!SEARCHING.includes(view) || !items.length || $('#view-search').hidden) return;
+  if (aboveRows.parentNode !== sampleList) sampleList.replaceChildren(aboveRows, belowRows);
+  rowHeight = Number.parseFloat(getComputedStyle(sampleList).getPropertyValue('--sample-row-height')) || 60;
+  const viewport = sampleViewport.getBoundingClientRect(), start = sampleList.getBoundingClientRect().top;
+  const first = Math.max(0, Math.min(items.length, Math.floor((viewport.top - start) / rowHeight) - 8));
+  const last = Math.max(first, Math.min(items.length, Math.ceil((viewport.bottom - start) / rowHeight) + 8));
+  for (const [index, s] of sampleRows) if (index < first || index >= last) unmountSample(index, s);
+  aboveRows.style.height = `${first * rowHeight}px`;
+  belowRows.style.height = `${(items.length - last) * rowHeight}px`;
+  let before = belowRows;
+  for (let index = last - 1; index >= first; index--) {
+    const s = items[index];
+    if (!sampleRows.has(index)) {
+      sampleRows.set(index, s);
+      row(s, index);
+    }
+    if (s.el.nextSibling !== before) sampleList.insertBefore(s.el, before);
+    before = s.el;
+  }
+}
+function scheduleSampleRows() {
+  if (!rowFrame) rowFrame = requestAnimationFrame(() => { rowFrame = 0; renderSampleRows(); });
+}
+sampleViewport.addEventListener('scroll', scheduleSampleRows, { passive: true });
+function resizeSampleRows() {
+  scheduleSampleRows();
+  for (const s of sampleRows.values()) {
+    const canvas = s.el.querySelector('canvas');
+    if (canvas) { waveSight.unobserve(canvas); waveSight.observe(canvas); }
+  }
+}
+new ResizeObserver(resizeSampleRows).observe(sampleViewport);
+new MutationObserver(resizeSampleRows).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+new MutationObserver(resizeSampleRows).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+
+function scrollToSample(index) {
+  if (!SEARCHING.includes(view) || !items[index]) return;
+  if (!items[index].el) {
+    const top = sampleList.getBoundingClientRect().top - sampleViewport.getBoundingClientRect().top;
+    sampleViewport.scrollTop += top + index * rowHeight - 80;
+    renderSampleRows();
+  }
+  items[index].el?.scrollIntoView({ block: 'nearest' });
+}
 
 function row(s, index) {
   const sound = s.family === 'audio', playable = sound || isScore(s);
@@ -581,11 +719,11 @@ function row(s, index) {
   }
   const chip = (filter, value, label = value, kind = 'chip') => h('button', { type: 'button', className: kind, onclick: () => filterBy(filter, value) }, label);
   const star = h('button', { title: 'Favori (F)', className: s.favorite ? 'on' : '', onclick: guard(() => toggleFavorite(s)) }, ic('star'));
-  const el = h('div', { className: 'sample', draggable: native, title: s.rel_path },
+  const el = h('div', { className: 'sample', draggable: native, title: s.rel_path, 'data-index': index },
     h('input', { type: 'checkbox', className: 'pick', title: 'Sélectionner', onclick: (e) => select(index, e.shiftKey ? e : { ctrlKey: true }) }),
     h('button', { type: 'button', className: 'art', style: `--hue:${hash(s.pack || s.name) % 360}`, title: `Ouvrir le pack ${s.pack}`, onclick: () => openPack(s.pack_id) },
       (s.pack || s.name).slice(0, 1).toUpperCase(), s.cover && coverImage(s.pack_id)),
-    h('button', { type: 'button', className: 'go', title: playable ? 'Écouter' : 'Détails', onclick: () => (current === s ? togglePlay() : activate(index)) }, ic(playable ? 'play' : s.family)),
+    h('button', { type: 'button', className: 'go', title: playable ? 'Écouter' : 'Détails', onclick: () => (current?.id === s.id ? togglePlay() : activate(index)) }, ic(playable ? 'play' : s.family)),
     h('div', { style: 'min-width:0' },
       h('div', { className: 'title' }, s.name),
       h('div', { className: 'sub' },
@@ -619,6 +757,12 @@ function row(s, index) {
       s.editable && h('button', { title: 'Modifier les métadonnées', onclick: () => editSample(s) }, ic('edit'))));
   s.el = el;
   s.star = star;
+  el.classList.toggle('selected', selected.has(s.id));
+  el.querySelector('.pick').checked = selected.has(s.id);
+  if (current?.id === s.id) {
+    el.classList.add('playing'); playingRow = el;
+    syncRowPlayback(!deck.paused);
+  }
   el.addEventListener('click', (e) => { if (!e.target.closest('button,a,input')) select(index, e); });
   el.addEventListener('dblclick', (e) => { if (!e.target.closest('button,a,input')) activate(index); });
   // Le son commence à arriver dès que la souris s'arrête sur la ligne : le clic le trouve prêt.
@@ -633,9 +777,10 @@ function row(s, index) {
 function draggableFile(el, s, list) {
   if (!native) return;
   el.addEventListener('dragstart', (e) => {
-    list().forEach(noteRecent);
+    const files = list();
+    files.forEach(noteRecent);
     e.preventDefault();
-    guard(() => sendNative('drag', list()))();
+    guard(() => sendNative('drag', files))();
   });
 }
 
@@ -658,7 +803,7 @@ function select(index, e = {}) {
   markSelected();
 }
 function markSelected() {
-  for (const x of items) {
+  for (const x of sampleRows.values()) {
     const on = selected.has(x.id);
     x.el.classList.toggle('selected', on);
     x.el.querySelector('.pick').checked = on;
@@ -678,20 +823,78 @@ $('#pick-all').onchange = (e) => {
 async function toggleFavorite(s) {
   await api(`/api/samples/${s.id}/favorite`, s.favorite ? 'DELETE' : 'PUT');
   s.favorite = !s.favorite;
-  s.star.classList.toggle('on', s.favorite);
+  s.star?.classList.toggle('on', s.favorite);
 }
 
 /* ---------- application Windows ---------- */
+let sharedFileDrag = window.LS_SHARED_FILE_DRAG === true || window.LS_PLUGIN === true ? true : null;
+
+function showVersion(serverVersion) {
+  const desktop = native && !window.LS_PLUGIN, version = window.LS_APP_VERSION;
+  $('#desktop-version-row').hidden = !desktop;
+  $('#desktop-version').textContent = version || 'Non communiquée';
+  $('#server-version').textContent = serverVersion || 'Non communiquée';
+  $('#app-version-description').textContent = desktop ? 'Application et serveur' : 'Serveur de la bibliothèque';
+  $('#app-version-short').textContent = version || serverVersion || 'Version';
+  $('#app-version-short').hidden = !(version || serverVersion);
+  $('#check-update').hidden = window.LS_UPDATE_CHECK !== true;
+  $('#update-automatic').hidden = window.LS_UPDATE_CHECK !== true;
+  $('#update-automatic').textContent = window.LS_UPDATE_AUTOMATIC
+    ? 'Vérification automatique au démarrage puis toutes les 6 heures. Les mises à jour sont téléchargées en arrière-plan.'
+    : 'Les versions publiées peuvent être consultées manuellement depuis cette installation.';
+}
+function showUpdate(m) {
+  const checking = m.state === 'checking';
+  $('#check-update').disabled = checking;
+  $('#check-update').classList.toggle('checking', checking);
+  $('#install-update').hidden = m.state !== 'ready';
+  const messages = {
+    idle: 'Vérifie si une nouvelle version est disponible.',
+    checking: 'Recherche de la dernière version…',
+    current: 'Ton application est à jour.',
+    ready: `La version ${m.version} est prête à être installée.`,
+    published: `Dernière version publiée : ${m.version}.`,
+    error: `Vérification impossible. ${m.message || 'Réessaie dans quelques instants.'}`,
+  };
+  $('#update-state').textContent = messages[m.state] || '';
+  $('#update-state').classList.toggle('error', m.state === 'error');
+  $('#app-version-short').classList.toggle('update-ready', m.state === 'ready');
+}
+$('#check-update').onclick = () => {
+  if (!window.LS_UPDATE_CHECK) return;
+  showUpdate({ state: 'checking' });
+  window.ipc.postMessage(JSON.stringify({ cmd: 'win:check_update' }));
+};
+$('#install-update').onclick = () => window.ipc.postMessage(JSON.stringify({ cmd: 'win:update' }));
+$('#release-link').onclick = (e) => {
+  if (!native) return;
+  e.preventDefault();
+  const url = e.currentTarget.href;
+  if (window.LS_OPEN_LINK) window.ipc.postMessage(JSON.stringify({ cmd: 'open_link', url }));
+  else { copyText(url); toast('Lien des versions copié.'); }
+};
+
 function sendNative(cmd, list) {
+  if (cmd === 'drag' && sharedFileDrag !== true) {
+    if (sharedFileDrag === null) {
+      window.ipc.postMessage(JSON.stringify({ cmd: 'config' }));
+      return toast('Vérification de la version de LegaBrowser : réessaie le glisser-déposer.');
+    }
+    return toast('Mets à jour l’application LegaBrowser pour glisser les samples depuis le disque réseau.');
+  }
   const files = list.slice(0, 100).map((s) => ({
-    id: s.id, size: s.size, ticket: '', filename: s.filename,
+    id: s.id, size: s.size, filename: s.filename,
     root: s.root, rel_path: s.rel_path, disk_rel_path: s.disk_rel_path, pack: s.pack,
   }));
   window.ipc.postMessage(JSON.stringify({ cmd, files }));
 }
 window.LS_native = (m) => {
   if (m.type === 'toast') toast(m.message);
+  if (m.type === 'update') showUpdate(m);
   if (m.type === 'config') {
+    // Les premières versions cloud annonçaient cette fonction dans le statut FL.
+    sharedFileDrag = window.LS_SHARED_FILE_DRAG === true || window.LS_PLUGIN === true
+      || m.fl_status === 'Mode cloud : aucune synchronisation locale';
     const previousLibrary = $('#local-library').textContent;
     if (!$('#library-path').value || $('#library-path').value === previousLibrary) {
       $('#library-path').value = m.library_dir || '';
@@ -783,7 +986,7 @@ function play(index) {
 function playSample(s, list, keep = true) {
   const midi = isScore(s);
   if (!midi && s.family !== 'audio') return;
-  if (current && current !== s && current.family === 'audio' && current.el) drawWave(current.el.querySelector('canvas'), current.peaks);
+  if (current && playingRow && current.family === 'audio') drawWave(playingRow.querySelector('canvas'), current.peaks);
   deck.pause();
   if (keep && current && current.id !== s.id && heard.push([current, playlist]) > 100) heard.shift();
   playlist = list;
@@ -793,12 +996,26 @@ function playSample(s, list, keep = true) {
   $('#play').classList.remove('is-playing');
   $('#player').classList.toggle('score', midi);
   $('#time').textContent = $('#length').textContent = '0:00';
-  items.forEach((x) => x.el.classList.toggle('playing', x === s));
+  playingRow = null;
+  for (const x of sampleRows.values()) {
+    const playing = x.id === s.id;
+    x.el.classList.toggle('playing', playing);
+    if (playing) playingRow = x.el;
+    else if (x.el.classList.contains('listening')) {
+      x.el.classList.remove('listening');
+      x.el.querySelector('.go').replaceChildren(ic('play'));
+      x.el.querySelector('.go').title = 'Écouter';
+    }
+  }
+  syncRowPlayback(false);
   $('#art').style.setProperty('--hue', artHue(s));
   $('#art').classList.add('on');
   $('#art img')?.remove();
   if (s.cover) $('#art').append(coverImage(s.pack_id, '', true));
   $('#now').replaceChildren(h('b', {}, s.name), h('small', {}, [s.pack, s.key, s.bpm && `${fmtBpm(s.bpm)} BPM`].filter(Boolean).join(' · ')));
+  for (const handle of [$('#art'), $('#now'), $('#drag-current')]) handle.draggable = native;
+  $('#drag-current').disabled = !native;
+  $('#drag-current').hidden = !native;
   if (midi) {
     scoreDeck.score = null;
     drawPlayer();
@@ -826,14 +1043,16 @@ function follow({ list, s }, keep) {
   select(i);
   cursor = i;
   playSample(s, items, keep);
-  if (SEARCHING.includes(view)) s.el.scrollIntoView({ block: 'nearest' });
+  scrollToSample(i);
 }
 const shownList = () => (items.some((x) => x.id === current?.id) ? items : playlist);
 async function advance(list, accepts) {
   let next = neighbour(1, list, accepts);
   // Fin de la page affichée : la suite des résultats est chargée avant de continuer.
-  if (!next && list === items && items.length < total) {
+  while (!next && list === items && !$('#more').hidden) {
+    const before = items.length;
     await loadMore();
+    if (list !== items || items.length === before) break;
     next = neighbour(1, items, accepts);
   }
   if (next) follow(next);
@@ -872,8 +1091,16 @@ function step(d) {
   if (!items[i]) return;
   select(i);
   play(i);
-  items[i].el.scrollIntoView({ block: 'nearest' });
+  scrollToSample(i);
 }
+// Depuis le lecteur, toujours glisser le fichier écouté, même si une autre ligne est sélectionnée.
+for (const handle of [$('#art'), $('#now'), $('#drag-current')]) {
+  handle.addEventListener('dragstart', (e) => {
+    e.preventDefault();
+    if (native && current) guard(() => sendNative('drag', [current]))();
+  });
+}
+$('#drag-current').hidden = !native;
 function toggleLoop() {
   audio.loop = scoreDeck.loop = $('#loop').classList.toggle('on');
   savePref('loop', audio.loop);
@@ -898,31 +1125,55 @@ $('#instrument').onchange = guard(async (e) => {
   drawPlayer();
 });
 audio.volume = 0.8;
+function syncRowPlayback(playing) {
+  if (!playingRow) return;
+  const button = playingRow.querySelector('.go');
+  playingRow.classList.toggle('listening', playing);
+  button.replaceChildren(ic(playing ? 'pause' : 'play'));
+  button.title = playing ? 'Mettre en pause' : 'Écouter';
+}
 for (const d of [audio, scoreDeck]) {
-  d.onplay = () => { if (d === deck && !d.paused) $('#play').classList.add('is-playing'); };
+  d.onplay = () => {
+    if (d !== deck || d.paused) return;
+    $('#play').classList.add('is-playing');
+    syncRowPlayback(true);
+    requestPlayerFrame();
+  };
   d.onpause = () => {
     if (d !== deck || !d.paused) return;
     $('#play').classList.remove('is-playing');
-    if (d === scoreDeck) drawPlayer();
+    syncRowPlayback(false);
+    drawPlayer();
+    updatePlayerTime();
   };
 }
-let lastPlayerFrame = 0;
-(function animate(now = performance.now()) {
+let lastPlayerFrame = 0, playerFrame = 0;
+function updatePlayerTime() {
+  if (!deck.duration) return;
+  const t = fmtTime(deck.currentTime), d = fmtTime(deck.duration);
+  if ($('#time').textContent !== t) $('#time').textContent = t;
+  if ($('#length').textContent !== d) $('#length').textContent = d;
+}
+function requestPlayerFrame() {
+  if (!playerFrame && !document.hidden && current && !deck.paused) playerFrame = requestAnimationFrame(animatePlayer);
+}
+function animatePlayer(now) {
+  playerFrame = 0;
   // Les formes d'onde n'ont pas besoin de 60 dessins par seconde pendant l'écoute.
   if (now - lastPlayerFrame >= 33) {
     lastPlayerFrame = now;
     if (current && !deck.paused && deck.duration) {
       drawPlayer();
-      if (deck === audio && current.el && current.el.isConnected) drawWave(current.el.querySelector('canvas'), current.peaks, progress());
+      if (deck === audio && playingRow) drawWave(playingRow.querySelector('canvas'), current.peaks, progress());
     }
-    if (deck.duration) {
-      const t = fmtTime(deck.currentTime), d = fmtTime(deck.duration);
-      if ($('#time').textContent !== t) $('#time').textContent = t;
-      if ($('#length').textContent !== d) $('#length').textContent = d;
-    }
+    updatePlayerTime();
   }
-  requestAnimationFrame(animate);
-})();
+  requestPlayerFrame();
+}
+for (const type of ['loadedmetadata', 'durationchange', 'seeked']) $('#audio').addEventListener(type, () => {
+  if (deck === audio && current) { updatePlayerTime(); drawPlayer(); }
+});
+document.addEventListener('visibilitychange', requestPlayerFrame);
 const waveAt = (e) => {
   const r = e.currentTarget.getBoundingClientRect();
   // Un peu avant la toute fin : le son ne doit pas se terminer avant de reboucler.
@@ -955,6 +1206,7 @@ $('#big-wave').onpointerup = (e) => {
     if (deck === audio) audio.region = null;
     deck.currentTime = deck === scoreDeck ? scoreDeck.timeAt(to * width, width) : to * audio.duration;
   }
+  updatePlayerTime();
   drawPlayer();
   e.preventDefault();
 };
@@ -1993,7 +2245,7 @@ function importOutcome({ name, count, skipped, existing, packs }) {
 }
 
 // L'application Windows ne se met à jour d'elle-même que si rien n'est en cours.
-window.LS_busy = () => beatOn || !audio.paused || queue.items.some((i) => ['wait', 'ask', 'send', 'server'].includes(i.state));
+window.LS_busy = () => beatOn || !audio.paused || !scoreDeck.paused || queue.items.some((i) => ['wait', 'ask', 'send', 'server'].includes(i.state));
 
 window.addEventListener('beforeunload', (e) => {
   if (queue.items.some((i) => ['wait', 'ask', 'send', 'server'].includes(i.state))) e.preventDefault();
@@ -2146,10 +2398,12 @@ function startPage() {
 }
 
 async function start() {
+  if (native) window.ipc.postMessage(JSON.stringify({ cmd: 'config' }));
   const info = await api('/api/auth/me');
   if (!info.user) return showAuth();
   me = info.user;
   service = info.service;
+  showVersion(info.server_version);
   $('#auth').hidden = true;
   $('#app').hidden = false;
   applyService();

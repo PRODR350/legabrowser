@@ -122,7 +122,7 @@ function sampleEntries(s, index) {
   ].filter(Boolean);
 }
 $('#results').addEventListener('contextmenu', (e) => {
-  const index = items.findIndex((s) => s.el === e.target.closest('.sample'));
+  const index = Number(e.target.closest('.sample')?.dataset.index ?? -1);
   if (index < 0) return;
   e.preventDefault();
   if (!selected.has(items[index].id)) select(index);

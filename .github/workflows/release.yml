@@ -32,6 +32,7 @@ jobs:
         with:
           context: .
           push: true
+          build-args: LEGABROWSER_VERSION=${{ env.VERSION }}
           tags: |
             ghcr.io/prodr350/legabrowser:${{ env.VERSION }}
             ghcr.io/prodr350/legabrowser:latest

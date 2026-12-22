@@ -42,8 +42,8 @@ enum UserEvent {
     Shell(shell::Action),
     /// Le serveur injoignable au lancement (démarrage avec Windows) répond désormais.
     Reconnect,
-    /// Une version plus récente est téléchargée.
-    Update(update::Ready),
+    UpdateChecking,
+    UpdateChecked(Result<update::Checked, String>),
     /// Réponse de la page : `true` si rien n'est en cours.
     Idle(bool),
 }
@@ -289,8 +289,10 @@ fn main() -> anyhow::Result<()> {
     let flags = if shell.is_some() { " window.LS_SHELL = true;" } else { "" };
 
     let mut context = WebContext::new(Some(files::app_cache().join("webview")));
+    let app_version = serde_json::json!(update::display_version());
+    let auto_update = current.is_some();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_initialization_script(&format!("window.LS_DESKTOP = true; window.LS_OPEN_LINK = true; window.LS_OPEN_FOLDER = true;{flags}"))
+        .with_initialization_script(&format!("window.LS_DESKTOP = true; window.LS_OPEN_LINK = true; window.LS_OPEN_FOLDER = true; window.LS_SHARED_FILE_DRAG = true; window.LS_APP_VERSION = {app_version}; window.LS_UPDATE_CHECK = true; window.LS_UPDATE_AUTOMATIC = {auto_update};{flags}"))
         .with_initialization_script(include_str!("titlebar.js"))
         .with_ipc_handler({
             let (allowed, in_setup, proxy) = (allowed.clone(), in_setup.clone(), proxy.clone());
@@ -333,18 +335,25 @@ fn main() -> anyhow::Result<()> {
         Ok(Some(UserEvent::Show))
     });
 
-    if let Some(current) = current {
-        let proxy = proxy.clone();
-        std::thread::spawn(move || loop {
-            match update::fetch(current) {
-                Ok(Some(ready)) => drop(proxy.send_event(UserEvent::Update(ready))),
-                Ok(None) => {}
-                Err(e) => eprintln!("mise à jour : {e:#}"),
-            }
-            std::thread::sleep(update::PERIOD);
-        });
-    }
+    // Un seul travailleur traite les vérifications manuelles et automatiques.
+    let (check_update, checks) = std::sync::mpsc::channel::<()>();
+    let check_proxy = proxy.clone();
+    std::thread::spawn(move || {
+        use std::sync::mpsc::RecvTimeoutError;
+        if current.is_none() && checks.recv().is_err() { return; }
+        loop {
+            if check_proxy.send_event(UserEvent::UpdateChecking).is_err() { break; }
+            let result = update::check(current).map_err(|e| format!("{e:#}"));
+            if check_proxy.send_event(UserEvent::UpdateChecked(result)).is_err() { break; }
+            if current.is_some() {
+                if matches!(checks.recv_timeout(update::PERIOD), Err(RecvTimeoutError::Disconnected)) { break; }
+            } else if checks.recv().is_err() { break; }
+        }
+    });
     let mut ready: Option<update::Ready> = None;
+    let mut checking = current.is_some();
+    let mut manual_check = false;
+    let mut update_status = serde_json::json!({"type":"update", "state": if checking { "checking" } else { "idle" }});
     let started = std::time::Instant::now();
 
     let notify = move |webview: &wry::WebView, value: serde_json::Value| {
@@ -389,13 +398,42 @@ fn main() -> anyhow::Result<()> {
                 }
                 frame(&webview, maximized);
                 shell_state(&webview, &shell);
+                notify(&webview, update_status.clone());
                 if let Some(ready) = &ready {
                     offer_update(&webview, ready);
                 }
             }
-            Event::UserEvent(UserEvent::Update(found)) => {
-                ready = Some(found);
-                ask_idle(&webview, &proxy);
+            Event::UserEvent(UserEvent::UpdateChecking) => {
+                checking = true;
+                update_status = serde_json::json!({"type":"update", "state":"checking"});
+                notify(&webview, update_status.clone());
+            }
+            Event::UserEvent(UserEvent::UpdateChecked(result)) => {
+                checking = false;
+                let manual = std::mem::take(&mut manual_check);
+                update_status = match result {
+                    Ok(update::Checked::Current) => {
+                        ready = None;
+                        serde_json::json!({"type":"update", "state":"current"})
+                    }
+                    Ok(update::Checked::Published(version)) => serde_json::json!({"type":"update", "state":"published", "version":version}),
+                    Ok(update::Checked::Ready(found)) => {
+                        let version = found.version.clone();
+                        ready = Some(found);
+                        if !manual { ask_idle(&webview, &proxy); }
+                        serde_json::json!({"type":"update", "state":"ready", "version":version})
+                    }
+                    Err(error) => serde_json::json!({"type":"update", "state":"error", "message":error}),
+                };
+                notify(&webview, update_status.clone());
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) if msg.cmd == "win:check_update" => {
+                manual_check = true;
+                if !checking {
+                    checking = check_update.send(()).is_ok();
+                }
+                update_status = serde_json::json!({"type":"update", "state": if checking { "checking" } else { "error" }, "message":"Service de mise à jour indisponible"});
+                notify(&webview, update_status.clone());
             }
             // Installée d'office si personne ne s'en sert : fenêtre rangée ou tout juste ouverte.
             Event::UserEvent(UserEvent::Idle(idle)) => {

@@ -520,6 +520,8 @@ pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filte
         _ => format!("{plus}s.name COLLATE NOCASE {dir}, s.id"),
     };
     let limit = f.limit.unwrap_or(100).clamp(1, 500);
+    // Deux fichiers du même nom ou du même tempo doivent garder leur ordre entre les pages.
+    let order = format!("{order}, s.id");
     let mut items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
     for item in &mut items {
         item.copies = copies.get(&item.id).copied().unwrap_or(1);

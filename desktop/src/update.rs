@@ -36,6 +36,12 @@ pub struct Ready {
     setup: PathBuf,
 }
 
+pub enum Checked {
+    Current,
+    Ready(Ready),
+    Published(String),
+}
+
 /// Ce que fait l'installeur une fois l'application remplacée.
 #[derive(Clone, Copy)]
 pub enum Then {
@@ -57,6 +63,14 @@ fn text(version: Version) -> String {
 
 fn setup_name(version: Version) -> String {
     format!("LegaBrowser-Setup-{}.exe", text(version))
+}
+
+pub fn display_version() -> String {
+    if let Some(version) = BUILT.and_then(number) { return text(version); }
+    match option_env!("LEGABROWSER_DEV_BASE").and_then(number) {
+        Some(version) => format!("{}-dev", text(version)),
+        None => "Développement".into(),
+    }
 }
 
 /// La version à remplacer, seulement pour une application posée par l'installeur.
@@ -83,7 +97,8 @@ pub fn pending(current: Version) -> Option<Ready> {
             let version = number(name.strip_prefix("LegaBrowser-Setup-")?.strip_suffix(".exe")?)?;
             (version > current).then(|| Ready { version: text(version), setup: entry.path() })
         })
-        .find(|ready| !tried(ready))
+        .filter(|ready| !tried(ready))
+        .max_by_key(|ready| number(&ready.version))
 }
 
 fn newer(release: Release, current: Version) -> Option<(Version, Asset)> {
@@ -93,8 +108,8 @@ fn newer(release: Release, current: Version) -> Option<(Version, Asset)> {
     Some((version, asset))
 }
 
-/// Télécharge l'installeur d'une version plus récente, s'il y en a une.
-pub fn fetch(current: Version) -> Result<Option<Ready>> {
+/// Vérifie la dernière version, puis prépare l'installation pour une application installée.
+pub fn check(current: Option<Version>) -> Result<Checked> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(60))
@@ -102,9 +117,14 @@ pub fn fetch(current: Version) -> Result<Option<Ready>> {
         .build();
     let answer = agent.get(LATEST).set("accept", "application/vnd.github+json").call()?;
     let release: Release = serde_json::from_reader(answer.into_reader())?;
-    let Some((version, asset)) = newer(release, current) else {
+    let published = number(&release.tag_name).context("Version publiée illisible")?;
+    let Some(current) = current else { return Ok(Checked::Published(text(published))); };
+    if published <= current {
         let _ = std::fs::remove_dir_all(folder());
-        return Ok(None);
+        return Ok(Checked::Current);
+    }
+    let Some((version, asset)) = newer(release, current) else {
+        return Ok(Checked::Published(text(published)));
     };
     let setup = folder().join(setup_name(version));
     if std::fs::metadata(&setup).map_or(true, |m| m.len() != asset.size) {
@@ -119,7 +139,7 @@ pub fn fetch(current: Version) -> Result<Option<Ready>> {
         }
         std::fs::rename(&part, &setup)?;
     }
-    Ok(Some(Ready { version: text(version), setup }))
+    Ok(Checked::Ready(Ready { version: text(version), setup }))
 }
 
 /// Lance l'installeur ; l'appelant doit quitter aussitôt.

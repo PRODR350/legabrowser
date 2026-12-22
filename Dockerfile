@@ -6,6 +6,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY server server
 # Le manifeste de l'application Windows fait partie du workspace ; elle n'est pas compilée ici.
 COPY desktop desktop
+ARG LEGABROWSER_VERSION=Développement
+ENV LEGABROWSER_VERSION=${LEGABROWSER_VERSION}
 RUN cargo build --release --locked -p legasplice-server
 
 FROM debian:bookworm-slim

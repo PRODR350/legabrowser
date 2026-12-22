@@ -74,7 +74,7 @@ syncInput.addEventListener('change', () => savePref('sync', syncInput.checked));
 const playableFile = (s) => s.family === 'audio' || isScore(s);
 $('#results').addEventListener('click', (e) => {
   if (!PREFS.clickPlay || e.ctrlKey || e.metaKey || e.shiftKey || e.detail > 1 || e.target.closest('button,a,input')) return;
-  const i = items.findIndex((s) => s.el === e.target.closest('.sample'));
+  const i = Number(e.target.closest('.sample')?.dataset.index ?? -1);
   if (i >= 0 && playableFile(items[i])) play(i);
 });
 // La suite vient de la liste d'où le son est parti, même si l'on consulte autre chose entre-temps.

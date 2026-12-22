@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
-project(LegaBrowserPlugin VERSION 0.1.0 LANGUAGES C CXX)
+set(LEGABROWSER_VERSION "0.1.0" CACHE STRING "Version de LegaBrowser")
+project(LegaBrowserPlugin VERSION ${LEGABROWSER_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
