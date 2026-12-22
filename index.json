@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated_at": "2026-12-13T07:55:11Z",
+  "updated_at": "2026-12-22T23:46:59Z",
   "app_count": 1,
   "base_url": "https://prodr350.github.io/legabrowser",
   "apps": [
@@ -21,8 +21,8 @@
       "thumbnail": "",
       "compose_url": "/apps/io.github.prodr350.legabrowser/docker-compose.yml",
       "meta_url": "/apps/io.github.prodr350.legabrowser/meta.json",
-      "content_hash": "e3d60bfe",
-      "version": "0.19.9"
+      "content_hash": "afdc01bc",
+      "version": "0.20.0"
     }
   ]
 }
