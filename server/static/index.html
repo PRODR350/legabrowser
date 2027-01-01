@@ -106,6 +106,7 @@
       <div class="page-head">
         <p class="path"><button type="button" class="crumb" id="crumb-root">Bibliothèque</button><span id="crumbs"></span></p>
         <h2 id="view-title">Explorer</h2>
+        <div class="search-scope"><span id="scope-hint">Recherche dans toute la bibliothèque</span><button type="button" id="search-global" class="link" hidden>Toute la bibliothèque</button></div>
       </div>
       <div class="types" id="types" role="tablist" aria-label="Type de fichier">
         <button data-family="" class="active">Tout<small></small></button>
@@ -161,7 +162,7 @@
           <button type="button" id="surprise" title="Un son au hasard (R)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h0M15 15h0M12 12h0M15 9h0M9 15h0"/></svg></button>
           <button type="button" id="shuffle" title="Mélanger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4h4v4M4 20 20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg></button>
           <select data-f="sort" title="Trier par">
-            <option value="">Nom</option><option value="type">Type de fichier</option><option value="vst">VST / plugin</option>
+            <option value="">Nom</option><option value="recent" hidden>Écoute récente</option><option value="type">Type de fichier</option><option value="vst">VST / plugin</option>
             <option value="category">Catégorie</option><option value="pack">Pack</option><option value="key">Tonalité</option>
             <option value="bpm">BPM</option><option value="duration">Durée</option><option value="added">Date d'ajout</option>
             <option value="popular">Téléchargements</option><option value="random">Aléatoire</option>

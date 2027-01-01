@@ -112,12 +112,16 @@ function filters() {
     if (v) out[c.dataset.f] = v;
   }
   if (bpmMode === 'exact' && $('#bpm-exact').value) out.bpm_min = out.bpm_max = $('#bpm-exact').value;
+  // Le nom reste un choix explicite quand l'ordre naturel de la vue est l'écoute récente.
+  if (scope.recent && !out.sort) out.sort = 'name';
   return { ...out, ...scope };
 }
 function applyFilters(params) {
   $('#q').value = params.q || '';
   for (const c of controls) {
-    const v = params[c.dataset.f] || '';
+    const v = c.dataset.f === 'sort'
+      ? (params.sort === 'name' ? '' : params.sort || (params.recent ? 'recent' : ''))
+      : params[c.dataset.f] || '';
     if (c.type === 'checkbox') c.checked = v === '1';
     else {
       if (v && c.tagName === 'SELECT' && ![...c.options].some((o) => o.value === v)) c.add(new Option(v, v));
@@ -163,18 +167,28 @@ setBpmMode('exact');
 let debounce;
 function changed(delay = 60) {
   clearTimeout(debounce);
+  // Une réponse lancée avec les anciens filtres ne doit jamais remplacer les nouveaux résultats.
+  ++requestNo;
+  asking?.abort();
+  awaited = -1;
   syncDrops();
+  beginSearch();
   debounce = setTimeout(guard(() => search(false, true)), delay);
 }
 $('#q').addEventListener('input', () => {
-  if (!SEARCHING.includes(view)) showView('explore');
-  changed();
+  if (!SEARCHING.includes(view)) {
+    applyFilters({ q: $('#q').value });
+    showView('explore', true);
+  } else changed();
 });
 for (const c of controls) c.addEventListener('input', () => {
   if (c.dataset.f === 'sort' && c.value === 'random') seed = 1 + Math.floor(Math.random() * 99999);
   changed(c.type === 'number' ? 200 : 0);
 });
-$('#reset').onclick = () => { applyFilters({}); showView('explore'); };
+$('#reset').onclick = () => {
+  applyFilters({ ...scope });
+  showView(view, true);
+};
 
 const filtersBox = $('.filters');
 const filterLabel = (c) => c.tagName === 'SELECT' ? c.selectedOptions[0].text
@@ -182,6 +196,9 @@ const filterLabel = (c) => c.tagName === 'SELECT' ? c.selectedOptions[0].text
 const sortSelect = $('select[data-f=sort]'), dirSelect = $('select[data-f=dir]'), familyInput = $('input[data-f=family]');
 // En-têtes de colonnes et onglets de type reflètent les mêmes champs que le panneau de filtres.
 function syncColumns() {
+  sortSelect.querySelector('[value="recent"]').hidden = !scope.recent;
+  dirSelect.options[0].text = sortSelect.value === 'recent' ? 'Plus récents' : '↑ croissant';
+  dirSelect.options[1].text = sortSelect.value === 'recent' ? 'Plus anciens' : '↓ décroissant';
   $$('[data-sort]').forEach((b) => {
     const on = b.dataset.sort === sortSelect.value;
     b.classList.toggle('asc', on && !dirSelect.value);
@@ -342,20 +359,32 @@ $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palett
 const FRESH = 30000;
 let asking, awaited = 0, loadedQuery = '', offset = 0;
 const loadedIds = new Set();
+function beginSearch() {
+  lastFacets = null;
+  $('#count').textContent = 'Recherche…';
+  $('#loaded-count').textContent = '';
+  $('#results').classList.add('loading');
+  $('#results').setAttribute('aria-busy', 'true');
+  $('#more').hidden = true;
+  $$('[data-family] small').forEach((el) => { el.textContent = ''; });
+  $$('[data-f] option[data-label]').forEach((el) => { el.textContent = el.dataset.label; });
+}
 async function search(append = false, reuse = false) {
   const params = new URLSearchParams(filters());
-  history.replaceState(null, '', params.toString() ? `#${params}` : location.pathname);
   params.set('seed', seed);
   // La liste des récents reste stable pendant qu'on parcourt ses pages.
   if (params.has('recent')) params.set('ids', append ? new URLSearchParams(loadedQuery).get('ids') || '0' : recentIds().join(',') || '0');
   const key = params.toString();
   if (append && (awaited || key !== loadedQuery || $('#more').hidden || !SEARCHING.includes(view))) return;
+  const hash = new URLSearchParams(filters());
+  history.replaceState(null, '', hash.toString() ? `#${hash}` : location.pathname);
   const no = ++requestNo;
-  if (!append) awaited = no;
+  if (!append) { awaited = no; beginSearch(); }
   asking?.abort();
   asking = new AbortController();
   params.set('limit', PAGE);
   params.set('offset', append ? offset : 0);
+  if (!append) params.set('facets', '1');
   const query = `/api/samples?${params}`;
   const known = reuse && answers.get(query);
   let data = known && Date.now() - known.at < FRESH && structuredClone(known.data);
@@ -366,6 +395,15 @@ async function search(append = false, reuse = false) {
       if (no !== requestNo) return;
       awaited = 0;
       $('#results').classList.remove('loading');
+      $('#results').setAttribute('aria-busy', 'false');
+      if (!append) {
+        clearSampleRows(); items = []; selected.clear(); cursor = -1;
+        total = offset = 0;
+        loadedIds.clear();
+        $('#count').textContent = 'Recherche impossible';
+        $('#results').replaceChildren(h('div', { className: 'empty' }, 'La recherche a échoué. Modifie un filtre pour réessayer.'));
+        syncPickAll();
+      }
       throw e;
     }
     if (no !== requestNo) return;
@@ -376,6 +414,7 @@ async function search(append = false, reuse = false) {
     }
   }
   $('#results').classList.remove('loading');
+  $('#results').setAttribute('aria-busy', 'false');
   awaited = 0;
   if (SEARCHING.includes(view) && trail.list[trail.at]?.view === view) trail.list[trail.at].query = filters();
   total = data.total;
@@ -388,7 +427,6 @@ async function search(append = false, reuse = false) {
     loadedQuery = key;
     if (resetPosition) $('main').scrollTop = 0;
   }
-  if (params.has('recent') && !sortSelect.value) byRecency(data.items);
   offset += data.items.length;
   for (const s of data.items) {
     if (loadedIds.has(s.id)) continue;
@@ -397,9 +435,10 @@ async function search(append = false, reuse = false) {
   }
   if (!items.length) $('#results').replaceChildren(h('div', { className: 'empty' }, params.has('recent') && !recentIds().length ? 'Rien écouté pour le moment.' : 'Aucun fichier ne correspond.'));
   else renderSampleRows();
-  $('#count').textContent = `${total} fichier${total > 1 ? 's' : ''}`;
-  $('#loaded-count').textContent = offset < total ? `${items.length} chargés` : '';
+  $('#count').textContent = `${total.toLocaleString('fr-FR')} fichier${total > 1 ? 's' : ''}`;
+  $('#loaded-count').textContent = offset < total ? `${items.length.toLocaleString('fr-FR')} chargés` : '';
   $('#more').hidden = offset >= total || !data.items.length;
+  if (!append && data.facets) renderFacets(data.facets);
   // Ré-observer redemande un avis : le bouton peut être resté à portée après l'ajout.
   nextPage.unobserve($('#more'));
   if (!$('#more').hidden) nextPage.observe($('#more'));
@@ -407,9 +446,7 @@ async function search(append = false, reuse = false) {
   markScope();
   syncFilterUi();
   syncPickAll();
-  $('#view-title').textContent = scope.collection ? collectionNames.get(scope.collection) || 'Collection'
-    : scope.folder ? scope.folder.split('/').pop()
-    : { favorites: 'Favoris', mine: 'Mes imports', recent: 'Récents' }[view] || 'Explorer';
+  updateSearchScope();
 }
 let following;
 // Une seule page suivante à la fois, et jamais par-dessus une nouvelle recherche.
@@ -441,17 +478,33 @@ function crumbs() {
 }
 
 function openScope(next) {
-  // Le pack vit dans les filtres et non dans la portée : le choix précédent ne doit pas rester.
-  const { pack, ...rest } = next;
-  const packSelect = $('[data-f=pack]');
-  if (pack && ![...packSelect.options].some((o) => o.value === pack)) packSelect.add(new Option(pack, pack));
-  packSelect.value = pack || '';
-  scope = rest;
+  applyFilters(next);
   showView(next.favorite ? 'favorites' : next.owner ? 'mine' : 'explore', true);
 }
 
 const openPack = (id) => { applyFilters({ pack: String(id) }); showView('explore', true); };
 $('#crumb-root').onclick = () => openScope({});
+
+function updateSearchScope() {
+  const pack = $('[data-f=pack]').value;
+  const title = scope.collection ? collectionNames.get(scope.collection) || 'Collection'
+    : scope.folder ? scope.folder.split('/').pop()
+    : { favorites: 'Favoris', mine: 'Mes imports', recent: 'Récents' }[view]
+      || (pack && packList.find(p => String(p.id) === pack)?.name) || 'Explorer';
+  $('#view-title').textContent = title;
+  const scoped = Boolean(Object.keys(scope).length || pack);
+  $('#scope-hint').textContent = scope.recent ? 'Historique des 200 dernières écoutes sur cet appareil'
+    : scoped ? `Recherche dans ${title}` : 'Recherche dans toute la bibliothèque';
+  $('#search-global').hidden = !scoped;
+  $('#q').placeholder = scoped ? `Rechercher dans ${title}…` : 'Rechercher dans la bibliothèque…';
+}
+$('#search-global').onclick = () => {
+  const params = filters();
+  for (const key of ['folder', 'collection', 'favorite', 'owner', 'recent', 'pack']) delete params[key];
+  if (params.sort === 'recent' || params.sort === 'name') delete params.sort;
+  applyFilters(params);
+  showView('explore', true);
+};
 
 /* ---------- précédent / suivant ---------- */
 const trail = { list: [], at: -1, replaying: false };
@@ -501,17 +554,17 @@ function showView(name, keepScope) {
   // Les packs retrouvent leur place au retour ; recliquer sur « Packs » remonte en haut.
   if (leaving) packsPage.top = name === 'packs' ? 0 : page.scrollTop;
   view = name;
-  if (name === 'favorites' && !keepScope) scope = { favorite: '1' };
-  if (name === 'mine' && !keepScope) scope = { owner: 'me' };
-  if (name === 'recent' && !keepScope) scope = { recent: '1' };
-  if (name === 'explore' && !keepScope) scope = {};
   const searching = SEARCHING.includes(name);
+  clearTimeout(debounce);
+  if (searching && !keepScope) applyFilters({ favorites: {favorite:'1'}, mine: {owner:'me'}, recent: {recent:'1'} }[name] || {});
+  if (!searching) { ++requestNo; asking?.abort(); awaited = 0; }
   $('#view-search').hidden = !searching;
   for (const v of ['home', 'packs', 'artists', 'beat', 'chords', 'wanted', 'import', 'settings', 'admin']) $(`#view-${v}`).hidden = name !== v;
   $$('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   if (name === 'packs') page.scrollTop = packsPage.top;
   else if (leaving) page.scrollTop = 0;
   markScope();
+  if (searching) { updateSearchScope(); syncColumns(); }
   if (!trail.replaying) remember();
   syncTrail();
   if (searching) guard(() => search())();
@@ -824,6 +877,7 @@ async function toggleFavorite(s) {
   await api(`/api/samples/${s.id}/favorite`, s.favorite ? 'DELETE' : 'PUT');
   s.favorite = !s.favorite;
   s.star?.classList.toggle('on', s.favorite);
+  if (scope.favorite && SEARCHING.includes(view)) await search();
 }
 
 /* ---------- application Windows ---------- */
@@ -1309,9 +1363,7 @@ const treeCount = (f) => (treeFamily === 'audio' ? f.samples : treeFamily === 'p
 const treeDetail = (f) => `${f.samples} sample(s) · ${f.presets} preset(s)`;
 const thumb = (pack) => h('span', { className: 'thumb' }, pack && coverImage(pack));
 function openTreeItem(next) {
-  familyInput.value = treeFamily;
-  syncColumns();
-  openScope(next);
+  openScope({ ...next, family: treeFamily });
 }
 $$('[data-tree]').forEach((b) => (b.onclick = guard(async () => {
   treeFamily = b.dataset.tree;
@@ -1424,7 +1476,7 @@ async function loadSearches() {
     h('button', { className: 'label', onclick: () => {
       const params = Object.fromEntries(new URLSearchParams(s.query));
       applyFilters(params);
-      showView(params.favorite ? 'favorites' : params.owner ? 'mine' : 'explore', true);
+      showView(params.favorite ? 'favorites' : params.owner ? 'mine' : params.recent ? 'recent' : 'explore', true);
     } }, s.name),
     h('button', { className: 'mini', title: 'Supprimer', onclick: guard(async () => { await api(`/api/searches/${s.id}`, 'DELETE'); await loadSearches(); }) }, ic('close')))));
 }
@@ -1435,30 +1487,58 @@ $('#save-search').onclick = () => {
     async (d) => { await api('/api/searches', 'POST', { name: d.get('name'), query }); await loadSearches(); }, 'Enregistrer');
 };
 
-async function loadFacets() {
-  const [f, packs] = await Promise.all([api('/api/facets'), api('/api/packs')]);
-  packList = packs;
-  const fill = (name, options) => {
-    const s = $(`select[data-f=${name}]`), keep = s.value;
-    s.length = 1;
-    options.forEach(([v, l]) => s.add(new Option(l, v)));
-    if (keep && !options.some(([v]) => String(v) === keep)) s.add(new Option(keep, keep));
-    s.value = keep;
-  };
+let lastFacets = null;
+function renderFacet(name, options) {
+  const s = $(`select[data-f=${name}]`), keep = s.value;
+  const previous = s.selectedOptions[0]?.dataset.label || s.selectedOptions[0]?.text || keep;
+  const insensitive = ['genre', 'tag', 'plugin'].includes(name);
+  const equal = v => String(v) === keep || (insensitive && String(v).toLowerCase() === keep.toLowerCase());
+  s.length = 1;
+  for (const [value, label, count] of options) {
+    const option = new Option(`${label} (${Number(count).toLocaleString('fr-FR')})`, equal(value) ? keep : value);
+    option.dataset.label = label;
+    s.add(option);
+  }
+  if (keep && !options.some(([v]) => equal(v))) {
+    const label = previous.replace(/\s*\([\d\s\u202f]+\)$/, '');
+    const option = new Option(`${label} (${total.toLocaleString('fr-FR')})`, keep);
+    option.dataset.label = label;
+    s.add(option);
+  }
+  s.value = keep;
+}
+function renderPackFacet(f) {
+  const names = new Map(packList.map(p => [String(p.id), p.name]));
+  const options = f.packs.map(x => [x.value, names.get(String(x.value)) || `Pack ${x.value}`, x.count]);
+  options.sort((a,b) => a[1].localeCompare(b[1], 'fr'));
+  renderFacet('pack', options);
+}
+function renderFacets(f) {
+  lastFacets = f;
   const families = Object.fromEntries(f.families.map((x) => [x.value, x.count]));
+  const all = f.families.reduce((a, x) => a + x.count, 0);
   $$('[data-family]').forEach((b) => {
-    const n = b.dataset.family ? families[b.dataset.family] || 0 : f.families.reduce((a, x) => a + x.count, 0);
-    b.querySelector('small').textContent = n;
+    const n = b.dataset.family ? families[b.dataset.family] || 0 : all;
+    b.querySelector('small').textContent = n.toLocaleString('fr-FR');
     b.classList.toggle('void', !n);
   });
-  fill('genre', f.genres.map((x) => [x.value, `${x.value} (${x.count})`]));
-  fill('category', f.categories.map((x) => [x.value, `${x.value} (${x.count})`]));
-  fill('plugin', f.plugins.map((x) => [x.value, `${x.value} (${x.count})`]));
-  fill('tag', f.tags.map((x) => [x.value, `${x.value} (${x.count})`]));
+  renderFacet('genre', f.genres.map(x => [x.value, x.value, x.count]));
+  renderFacet('category', f.categories.map(x => [x.value, x.value, x.count]));
+  renderFacet('plugin', f.plugins.map(x => [x.value, x.value, x.count]));
+  renderFacet('tag', f.tags.map(x => [x.value, x.value, x.count]));
   facetTags = [...f.tags].sort((a, b) => b.count - a.count).slice(0, 24);
   renderTags();
-  fill('ext', f.formats.map((x) => [x.value, `${x.value.toUpperCase()} (${x.count})`]));
-  fill('pack', packs.map((p) => [String(p.id), `${p.name} (${p.count})`]));
+  renderFacet('ext', f.formats.map(x => [x.value, x.value.toUpperCase(), x.count]));
+  renderPackFacet(f);
+}
+async function loadFacets() {
+  // Les options et leurs effectifs viennent de /api/samples avec les filtres actifs.
+  // Seuls les noms des packs sont nécessaires ici à la palette et aux libellés.
+  packList = await api('/api/packs');
+  if (lastFacets && !awaited && SEARCHING.includes(view)) {
+    renderPackFacet(lastFacets);
+    updateSearchScope();
+  }
 }
 
 /* ---------- packs ---------- */
@@ -2422,7 +2502,7 @@ async function start() {
   applyFilters(initial);
   trail.list = [];
   trail.at = -1;
-  showView(landing, Boolean(location.hash));
+  showView(landing, Boolean(location.hash) || landing === 'explore');
   if (landing === 'home' || landing === 'packs') {
     Promise.all([loadTree(), loadCollections(), loadSearches(), loadFacets()]).catch((e) => toast(e.message));
   }

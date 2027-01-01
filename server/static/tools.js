@@ -1,22 +1,21 @@
 'use strict';
 /* ---------- écoutés récemment ---------- */
 function recentIds() {
-  try { return JSON.parse(localStorage.getItem('lb-recent')) || []; } catch { return []; }
+  try {
+    const ids = JSON.parse(localStorage.getItem('lb-recent'));
+    return Array.isArray(ids) ? [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))].slice(0, 200) : [];
+  } catch { return []; }
 }
 function noteRecent(s) {
-  localStorage.setItem('lb-recent', JSON.stringify([s.id, ...recentIds().filter((id) => id !== s.id)].slice(0, PAGE)));
-}
-function byRecency(list) {
-  const rank = new Map(recentIds().map((id, i) => [id, i]));
-  return list.sort((a, b) => rank.get(a.id) - rank.get(b.id));
+  localStorage.setItem('lb-recent', JSON.stringify([s.id, ...recentIds().filter((id) => id !== s.id)].slice(0, 200)));
 }
 
 /* ---------- au hasard ---------- */
 async function surprise() {
+  if (!SEARCHING.includes(view)) { applyFilters({ sort: 'random' }); showView('explore', true); }
   seed = 1 + Math.floor(Math.random() * 99999);
   sortSelect.value = 'random';
   syncColumns();
-  if (!SEARCHING.includes(view)) showView('explore');
   await search();
   const i = items.findIndex(playableFile);
   if (i < 0) return toast('Rien à écouter avec ces filtres');

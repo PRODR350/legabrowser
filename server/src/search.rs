@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path as FsPath};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Filter {
     pub q: String,
@@ -44,6 +44,8 @@ pub struct Filter {
     pub seed: String,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Les effectifs ne sont demandés que pour la première page d'une recherche.
+    pub facets: String,
 }
 
 #[derive(Serialize)]
@@ -337,6 +339,13 @@ fn list(joined: &str) -> Vec<String> {
     joined.split(',').filter(|t| !t.is_empty()).map(str::to_string).collect()
 }
 
+fn recent_order(ids: &str, dir: &str) -> String {
+    let order: String = ids.split(',').filter_map(|id| id.parse::<i64>().ok()).take(200).enumerate()
+        .map(|(index, id)| format!(" WHEN {id} THEN {index}")).collect();
+    if order.is_empty() { return "s.id".into(); }
+    format!("CASE s.id{order} ELSE 200 END {dir}, s.id")
+}
+
 fn row(r: &Row, user: &User) -> rusqlite::Result<Sample> {
     let key_note: Option<u8> = r.get(17)?;
     let key_mode: Option<String> = r.get(18)?;
@@ -432,7 +441,14 @@ const SHOWN: &str = "NOT (s.missing OR s.ext='wav' AND s.status=2)";
 /// Un même son rangé plusieurs fois (nom, taille, durée et forme d'onde identiques) ne donne qu'une
 /// ligne : le favori d'abord, puis l'exemplaire dont la tonalité est connue. Rend les exemplaires à
 /// cacher et, pour ceux qui restent, leur nombre.
-fn twins(c: &Connection, user: &User, sql: &Sql, selective: bool) -> rusqlite::Result<(Vec<i64>, HashMap<i64, i64>)> {
+#[derive(Default)]
+struct Copies {
+    hidden: Vec<i64>,
+    kept: HashMap<i64, i64>,
+    groups: HashMap<i64, i64>,
+}
+
+fn twins(c: &Connection, user: &User, sql: &Sql, selective: bool) -> rusqlite::Result<Copies> {
     const SAME: &str = "PARTITION BY s.size, s.name COLLATE NOCASE, s.ext, s.duration, s.peaks";
     // Pour une recherche libre indexée, ne sonder que ses candidats ; sans terme précis,
     // grouper une fois les noms/taille/durée identiques évite de trier toutes les formes d'onde.
@@ -453,56 +469,170 @@ fn twins(c: &Connection, user: &User, sql: &Sql, selective: bool) -> rusqlite::R
          "")
     };
     let query = format!(
-        "{prefix} SELECT id,n,copies FROM (SELECT s.id AS id,
+        "{prefix} SELECT id,n,copies,group_id FROM (SELECT s.id AS id,
             ROW_NUMBER() OVER ({SAME} ORDER BY
                 EXISTS(SELECT 1 FROM favorites f WHERE f.sample_id=s.id AND f.user_id={}) DESC, s.key_note IS NULL, s.id) AS n,
-            COUNT(*) OVER ({SAME}) AS copies
+            COUNT(*) OVER ({SAME}) AS copies, MIN(s.id) OVER ({SAME}) AS group_id
          {FROM} {join} WHERE {} AND s.family='audio' AND s.peaks IS NOT NULL {condition})
          WHERE copies>1",
         user.id,
         sql.where_sql()
     );
-    let (mut hidden, mut kept) = (Vec::new(), HashMap::new());
+    let mut copies = Copies::default();
     let mut st = c.prepare(&query)?;
     let mut rows = st.query(params_from_iter(sql.params.iter()))?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
+        copies.groups.insert(id, r.get(3)?);
         if r.get::<_, i64>(1)? == 1 {
-            kept.insert(id, r.get(2)?);
+            copies.kept.insert(id, r.get(2)?);
         } else {
-            hidden.push(id);
+            copies.hidden.push(id);
         }
     }
-    Ok((hidden, kept))
+    Ok(copies)
+}
+
+/// Même ensemble de fichiers pour la liste, le total et les effectifs des filtres.
+fn matching(c: &Connection, user: &User, f: &Filter) -> rusqlite::Result<(Sql, Copies)> {
+    let mut sql = build(user, f);
+    sql.add(SHOWN, []);
+    let mut copies = Copies::default();
+    if f.pack.is_empty() && f.collection.is_empty() && f.folder.is_none() && f.ids.is_empty()
+        && (f.family.is_empty() || f.family == "audio") {
+        let selective = sql.clauses.iter().any(|clause| clause.contains("sample_fts MATCH"));
+        copies = twins(c, user, &sql, selective)?;
+    }
+    Ok((sql, copies))
+}
+
+#[derive(Default)]
+struct Tally {
+    values: HashMap<String, i64>,
+    seen: std::collections::HashSet<(String, i64)>,
+    labels: HashMap<String, String>,
+}
+
+fn add_value(counts: &mut Tally, value: &str, group: Option<i64>) {
+    if value.is_empty() { return; }
+    if let Some(group) = group {
+        if !counts.seen.insert((value.to_string(), group)) { return; }
+    }
+    *counts.values.entry(value.to_string()).or_default() += 1;
+}
+
+fn add_list(counts: &mut Tally, values: &str, group: Option<i64>) {
+    // Un fichier peut porter plusieurs tags, mais compte une seule fois par tag.
+    let mut unique = std::collections::HashSet::new();
+    for value in values.split(',').filter(|v| !v.is_empty()) {
+        // SQLite LIKE compare les lettres ASCII sans tenir compte de la casse.
+        let key = value.to_ascii_lowercase();
+        if unique.insert(key.clone()) {
+            add_value(counts, &key, group);
+            let label = counts.labels.entry(key).or_insert_with(|| value.to_string());
+            if value < label.as_str() { *label = value.to_string(); }
+        }
+    }
+}
+
+fn facet_values(counts: Tally, max: Option<usize>) -> Vec<serde_json::Value> {
+    let mut values: Vec<_> = counts.values.into_iter().collect();
+    if let Some(max) = max {
+        values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        values.truncate(max);
+    }
+    values.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    values.into_iter().map(|(value, count)| {
+        let label = counts.labels.get(&value).unwrap_or(&value);
+        serde_json::json!({"value":label,"count":count})
+    }).collect()
+}
+
+/// Toutes les dimensions sans filtre propre partagent un seul parcours des résultats.
+fn contextual_facets(c: &Connection, user: &User, f: &Filter, sql: &Sql, copies: &Copies) -> rusqlite::Result<serde_json::Value> {
+    let columns = ["s.family", "s.category", "s.ext", "s.plugins", "s.tags", GENRE, "CAST(p.id AS TEXT)"];
+    let names = ["families", "categories", "formats", "plugins", "tags", "genres", "packs"];
+    let selected = [&f.family, &f.category, &f.ext, &f.plugin, &f.tag, &f.genre, &f.pack];
+    let mut tallies: [Tally; 7] = Default::default();
+    let mut stmt = c.prepare(&format!("SELECT s.id,{} {FROM} WHERE {}", columns.join(","), sql.where_sql()))?;
+    let mut rows = stmt.query(params_from_iter(sql.params.iter()))?;
+    let mut total = 0i64;
+    while let Some(row) = rows.next()? {
+        total += 1;
+        let group = copies.groups.get(&row.get::<_, i64>(0)?).copied();
+        for i in 0..columns.len() {
+            if !selected[i].is_empty() { continue; }
+            let value: String = row.get(i + 1)?;
+            // Ouvrir un pack affiche chaque fichier qui s'y trouve, même ses doubles.
+            let group = if i == 6 { None } else { group };
+            if (3..=5).contains(&i) { add_list(&mut tallies[i], &value, group); }
+            else { add_value(&mut tallies[i], &value, group); }
+        }
+    }
+    drop(rows);
+    // L'effectif d'un choix exclut uniquement ce choix, tout en gardant les autres filtres.
+    // Par exemple, les onglets affichent les résultats qu'offrirait chaque type de fichier.
+    for i in 0..columns.len() {
+        if selected[i].is_empty() { continue; }
+        let mut alternative = f.clone();
+        match i {
+            0 => alternative.family.clear(),
+            1 => alternative.category.clear(),
+            2 => alternative.ext.clear(),
+            3 => alternative.plugin.clear(),
+            4 => alternative.tag.clear(),
+            5 => alternative.genre.clear(),
+            6 => alternative.pack.clear(),
+            _ => unreachable!(),
+        }
+        // Le choix d'un pack compte tous ses fichiers ; l'onglet Tout partage les mêmes doubles audio.
+        let reuse_audio_groups = i == 0 && f.family == "audio";
+        let (alternative, alternative_copies) = if i == 6 || reuse_audio_groups {
+            let mut sql = build(user, &alternative);
+            sql.add(SHOWN, []);
+            (sql, Copies::default())
+        } else { matching(c, user, &alternative)? };
+        let groups = if reuse_audio_groups { &copies.groups } else { &alternative_copies.groups };
+        let mut stmt = c.prepare(&format!("SELECT s.id,{} {FROM} WHERE {}", columns[i], alternative.where_sql()))?;
+        let mut rows = stmt.query(params_from_iter(alternative.params.iter()))?;
+        while let Some(row) = rows.next()? {
+            let group = if i == 6 { None } else { groups.get(&row.get::<_, i64>(0)?).copied() };
+            let value: String = row.get(1)?;
+            if (3..=5).contains(&i) { add_list(&mut tallies[i], &value, group); }
+            else { add_value(&mut tallies[i], &value, group); }
+        }
+    }
+    let mut result = serde_json::Map::new();
+    result.insert("total".into(), serde_json::json!(total - copies.hidden.len() as i64));
+    for (i, counts) in tallies.into_iter().enumerate() {
+        let limit = (3..=5).contains(&i).then_some(200);
+        result.insert(names[i].into(), serde_json::json!(facet_values(counts, limit)));
+    }
+    Ok(serde_json::Value::Object(result))
 }
 
 pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filter>) -> Res<Json<serde_json::Value>> {
     let library = app.library_dir();
-    let mut sql = build(&user, &f);
-    sql.add(SHOWN, []);
     let dir = if f.dir == "desc" { "DESC" } else { "ASC" };
     let seed = f.seed.parse::<i64>().unwrap_or(1).rem_euclid(100_000) + 7;
     let c = app.db.lock().unwrap();
-    // Un pack, un dossier ou une collection montrent tout ce qu'ils contiennent.
-    let mut copies = HashMap::new();
-    if f.pack.is_empty() && f.collection.is_empty() && f.folder.is_none() && f.ids.is_empty()
-        && (f.family.is_empty() || f.family == "audio") {
-        let selective = sql.clauses.iter().any(|clause| clause.contains("sample_fts MATCH"));
-        let (hidden, kept) = twins(&c, &user, &sql, selective)?;
-        if !hidden.is_empty() {
-            sql.add("s.id NOT IN (SELECT value FROM json_each(?))", [text(serde_json::json!(hidden).to_string())]);
-        }
-        copies = kept;
+    let (mut sql, copies) = matching(&c, &user, &f)?;
+    let facets = if f.facets == "1" && f.offset.unwrap_or(0) == 0 {
+        Some(contextual_facets(&c, &user, &f, &sql, &copies)?)
+    } else { None };
+    if !copies.hidden.is_empty() {
+        sql.add("s.id NOT IN (SELECT value FROM json_each(?))", [text(serde_json::json!(copies.hidden).to_string())]);
     }
-    let total: i64 = c.query_row(
+    let total: i64 = if let Some(facets) = &facets { facets["total"].as_i64().unwrap_or(0) } else { c.query_row(
         &format!("SELECT COUNT(*) {FROM} WHERE {}", sql.where_sql()),
         params_from_iter(sql.params.iter()),
         |r| r.get(0),
-    )?;
+    )? };
     // Parcourir un index trié n'est rapide que si les résultats sont nombreux ; pour une poignée,
     // il vaut mieux les trouver puis les trier. Le `+` interdit alors l'index à SQLite.
     let plus = if total > SORTED_BY_INDEX { "" } else { "+" };
     let order = match f.sort.as_str() {
+        "recent" if !f.ids.is_empty() => recent_order(&f.ids, dir),
         "bpm" => format!("s.bpm IS NULL, s.bpm {dir}, s.name COLLATE NOCASE"),
         "key" => format!("s.key_note IS NULL, s.key_note {dir}, s.key_mode, s.name COLLATE NOCASE"),
         "pack" => format!("p.name COLLATE NOCASE {dir}, s.rel_path COLLATE NOCASE"),
@@ -524,10 +654,10 @@ pub async fn search(State(app): State<Shared>, user: User, Query(f): Query<Filte
     let order = format!("{order}, s.id");
     let mut items = fetch(&c, &user, sql, &order, limit, f.offset.unwrap_or(0).max(0))?;
     for item in &mut items {
-        item.copies = copies.get(&item.id).copied().unwrap_or(1);
+        item.copies = copies.kept.get(&item.id).copied().unwrap_or(1);
         add_shared_path(item, &library);
     }
-    Ok(Json(serde_json::json!({ "total": total, "items": items })))
+    Ok(Json(serde_json::json!({ "total": total, "items": items, "facets": facets })))
 }
 
 pub async fn get_one(State(app): State<Shared>, user: User, Path(id): Path<i64>) -> Res<Json<Sample>> {
@@ -634,7 +764,7 @@ pub async fn folders(State(app): State<Shared>, user: User, Query(q): Query<Fold
 
 #[cfg(test)]
 mod tests {
-    use super::{build, fetch, shared_relative_path, twins, Filter, Sql};
+    use super::{build, contextual_facets, fetch, matching, recent_order, shared_relative_path, twins, Filter, Sql};
     use crate::{auth::User, db};
     use std::path::Path;
 
@@ -702,10 +832,57 @@ mod tests {
             } else {
                 Sql::visible(&user)
             };
-            let (hidden, kept) = twins(&c, &user, &sql, selective).unwrap();
-            assert_eq!(hidden, vec![1]);
-            assert_eq!(kept.get(&2), Some(&2));
-            assert_eq!(kept.len(), 1);
+            let copies = twins(&c, &user, &sql, selective).unwrap();
+            assert_eq!(copies.hidden, vec![1]);
+            assert_eq!(copies.kept.get(&2), Some(&2));
+            assert_eq!(copies.kept.len(), 1);
+            assert_eq!(copies.groups.get(&1), copies.groups.get(&2));
         }
+    }
+
+    #[test]
+    fn contextual_counts_follow_scope_filters_and_duplicate_groups() {
+        let c = db::open(Path::new(":memory:")).unwrap();
+        c.execute_batch(
+            "INSERT INTO users(id,username,pass_hash,created_at) VALUES(1,'Producer','x',0),(2,'Other','x',0);
+             INSERT INTO packs(id,source,name,owner_id,visibility,created_at) VALUES(1,'lib','Public',1,'shared',0),(2,'up','Private',2,'private',0);
+             INSERT INTO samples(id,pack_id,root,rel_path,folder,filename,name,ext,size,mtime,added_at,family,category,tags,duration,peaks)
+               VALUES(1,1,'lib','Public/one.wav','Public','one.wav','Kick','wav',100,0,0,'audio','kick',',drums,',1.0,X'0102'),
+                     (2,1,'lib','Public/two.wav','Public','two.wav','Kick','wav',100,0,0,'audio','snare',',drums,',1.0,X'0102'),
+                     (3,1,'lib','Public/three.mid','Public','three.mid','Kick','mid',120,0,0,'midi','kick',',drums,',1.0,NULL),
+                     (4,1,'lib','Public/four.wav','Public','four.wav','Another kick','wav',150,0,0,'audio','kick',',drums,',1.0,X'0304'),
+                     (5,2,'up','2/five.wav','Private','five.wav','Private kick','wav',200,0,0,'audio','kick',',drums,',1.0,X'0506'),
+                     (6,1,'lib','Public/six.wav','Public','six.wav','Snare','wav',210,0,0,'audio','snare',',drums,',1.0,X'0708');
+             INSERT INTO favorites(user_id,sample_id) VALUES(1,1),(1,3),(1,4);",
+        ).unwrap();
+        let user = User { id: 1, ..User::default() };
+        let facets = |f: &Filter| {
+            let (sql, copies) = matching(&c, &user, f).unwrap();
+            contextual_facets(&c, &user, f, &sql, &copies).unwrap()
+        };
+        let count = |json: &serde_json::Value, field: &str, value: &str| {
+            json[field].as_array().unwrap().iter().find(|x| x["value"] == value)
+                .and_then(|x| x["count"].as_i64()).unwrap_or(0)
+        };
+        let f = Filter { family:"audio".into(), category:"kick".into(), ids:"4,2,1,3".into(), ..Filter::default() };
+        let found = facets(&f);
+        assert_eq!(found["total"], 2);
+        assert_eq!(count(&found,"families","audio"),2);
+        assert_eq!(count(&found,"families","midi"),1);
+        assert_eq!(count(&found,"categories","kick"),2);
+        assert_eq!(count(&found,"categories","snare"),1);
+        let f = Filter { ids:String::new(), ..f };
+        let found = facets(&f);
+        assert_eq!(found["total"], 2);
+        assert_eq!(count(&found,"categories","snare"),2);
+        assert_eq!(count(&found,"packs","2"),0);
+        let found = facets(&Filter { favorite:"1".into(), ..f.clone() });
+        assert_eq!(found["total"],2);
+        assert_eq!(count(&found,"families","midi"),1);
+        assert_eq!(count(&found,"categories","snare"),0);
+        let order = recent_order("4,2,1,3", "ASC");
+        let sql = build(&user, &Filter { ids:"4,2,1,3".into(), ..Filter::default() });
+        let ids: Vec<_> = fetch(&c, &user, sql, &order, 2, 0).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![4,2]);
     }
 }
