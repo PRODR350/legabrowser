@@ -172,6 +172,7 @@ function changed(delay = 60) {
   asking?.abort();
   awaited = -1;
   syncDrops();
+  renderTags();
   beginSearch();
   debounce = setTimeout(guard(() => search(false, true)), delay);
 }
@@ -223,13 +224,28 @@ function filterBy(name, value) {
   c.value = value;
   c.dispatchEvent(new Event('input'));
 }
+function sameFilterValue(name, a, b) {
+  return String(a) === String(b) || (['genre', 'tag', 'plugin'].includes(name) && String(a).toLowerCase() === String(b).toLowerCase());
+}
+function filterIsActive(name, value) {
+  return sameFilterValue(name, $(`[data-f=${name}]`).value, value);
+}
+function toggleFilter(name, value) {
+  filterBy(name, filterIsActive(name, value) ? '' : value);
+}
 const genreList = (v) => v.split(',').map((g) => g.trim()).filter(Boolean);
 let facetTags = [];
 function renderTags() {
   const chosen = $('select[data-f=tag]').value;
-  $('#tagbar').replaceChildren(...facetTags.map(({ value }) => h('button', {
-    type: 'button', className: value === chosen ? 'active' : '', onclick: () => filterBy('tag', value === chosen ? '' : value),
-  }, value)));
+  // Le tag actif reste accessible, même lorsque les autres filtres ne donnent aucun résultat.
+  const tags = chosen ? [{ value: chosen }, ...facetTags.filter(t => !sameFilterValue('tag', t.value, chosen))] : facetTags;
+  $('#tagbar').replaceChildren(...tags.slice(0, 24).map(({ value }) => {
+    const active = filterIsActive('tag', value);
+    return h('button', {
+      type: 'button', className: active ? 'active' : '', 'aria-pressed': String(active),
+      title: active ? 'Retirer le filtre' : 'Filtrer par ce tag', onclick: () => toggleFilter('tag', value),
+    }, value);
+  }));
 }
 function setDrop(id, label, value) {
   $(`${id} summary`).textContent = value || label;
@@ -770,7 +786,14 @@ function row(s, index) {
     wave.peaks = s.peaks;
     waveSight.observe(wave);
   }
-  const chip = (filter, value, label = value, kind = 'chip') => h('button', { type: 'button', className: kind, onclick: () => filterBy(filter, value) }, label);
+  const chip = (filter, value, label = value, kind = 'chip', title = '') => {
+    const active = filterIsActive(filter, value);
+    return h('button', {
+      type: 'button', className: active ? `${kind} active` : kind, 'aria-pressed': String(active),
+      title: active ? 'Retirer le filtre' : (title || `Filtrer par ${label}`),
+      onclick: () => toggleFilter(filter, value),
+    }, label);
+  };
   const star = h('button', { title: 'Favori (F)', className: s.favorite ? 'on' : '', onclick: guard(() => toggleFavorite(s)) }, ic('star'));
   const el = h('div', { className: 'sample', draggable: native, title: s.rel_path, 'data-index': index },
     h('input', { type: 'checkbox', className: 'pick', title: 'Sélectionner', onclick: (e) => select(index, e.shiftKey ? e : { ctrlKey: true }) }),
@@ -791,7 +814,7 @@ function row(s, index) {
         s.copies > 1 && h('span', { className: 'chip', title: 'Le même son est rangé plusieurs fois ; chaque pack montre son exemplaire' }, `×${s.copies}`))),
     wave,
     h('div', { className: 'vst' }, s.plugins.length
-      ? [h('button', { className: 'tag', title: s.plugins.join('\n'), onclick: () => filterBy('plugin', s.plugins[0]) }, s.plugins[0]),
+      ? [chip('plugin', s.plugins[0], s.plugins[0], 'tag', s.plugins.join('\n')),
         s.plugins.length > 1 && h('small', { title: s.plugins.join('\n') }, `+${s.plugins.length - 1}`)]
       : h('span', { className: 'none' }, '—')),
     h('div', { className: 'dur dim' }, sound || s.duration != null ? fmtDur(s.duration) : h('span', { className: 'none' }, '—')),
@@ -1491,8 +1514,7 @@ let lastFacets = null;
 function renderFacet(name, options) {
   const s = $(`select[data-f=${name}]`), keep = s.value;
   const previous = s.selectedOptions[0]?.dataset.label || s.selectedOptions[0]?.text || keep;
-  const insensitive = ['genre', 'tag', 'plugin'].includes(name);
-  const equal = v => String(v) === keep || (insensitive && String(v).toLowerCase() === keep.toLowerCase());
+  const equal = v => sameFilterValue(name, v, keep);
   s.length = 1;
   for (const [value, label, count] of options) {
     const option = new Option(`${label} (${Number(count).toLocaleString('fr-FR')})`, equal(value) ? keep : value);

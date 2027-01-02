@@ -917,6 +917,7 @@ html.ls-mini #results{--sample-row-height:48px}
 #results .sample .title{font-weight:600}
 #results .sample .art{border-radius:8px}
 #results .sample .sub{gap:5px;color:var(--faint)}
+#results .sample .sub .chip.active,#results .sample .vst .tag.active{background:var(--accent-soft);color:var(--accent-hi);box-shadow:inset 0 0 0 1px var(--accent-line)}
 #results .sample .go{color:var(--dim)}
 #results .sample.playing .go{color:#fff}
 #more{min-width:180px;border-color:var(--line-2);border-radius:10px;color:var(--dim);background:var(--surface)}
